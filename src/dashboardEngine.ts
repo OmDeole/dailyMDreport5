@@ -7261,7 +7261,7 @@ export async function bootDashboardEngine() {
       });
       if (res.ok) {
         await loadAllDataFromServer(STATE.periodYm);
-        if (btn) btn.textContent = "✔ Saved to SQLite DB";
+        if (btn) btn.textContent = "✔ Saved to Database";
         setTimeout(() => {
           if (btn) btn.textContent = "⚡ Save CRM Rollover to DB";
         }, 2200);
@@ -7477,10 +7477,10 @@ export async function bootDashboardEngine() {
       if (el) el.textContent = txt;
     };
 
-    setTxt("ifm-hdr-sub-lbl", `Active Period: ${periodLabel} — Required Excel inputs & outputs stored in this month's SQLite DB`);
+    setTxt("ifm-hdr-sub-lbl", `Active Period: ${periodLabel} — Required Excel inputs & outputs stored in this month's Monthly Database`);
     setTxt("ifm-active-period-badge", periodLabel.toUpperCase());
     setTxt("ifm-db-period-lbl", periodLabel.toUpperCase());
-    setTxt("input-folder-path-lbl", j.folder || `/Input/Periods/${STATE.periodYm}`);
+    setTxt("input-folder-path-lbl", j.folder || `${periodLabel} Active Period Store`);
 
     if (Array.isArray(j.periods)) {
       populatePeriodSelectors(j.periods);
@@ -7525,7 +7525,7 @@ export async function bootDashboardEngine() {
       }).join("");
     }
 
-    // 2. Live Persistent SQLite DB Store Cards (matching Screenshot 1 bottom section)
+    // 2. Live Persistent Monthly Database Store Cards (matching Screenshot 1 bottom section)
     const dbGrid = document.getElementById("ifm-db-stores-grid");
     const dbSum = j.db_summary || {};
     const crmDb = dbSum.crm_rollover || {};
@@ -7534,14 +7534,14 @@ export async function bootDashboardEngine() {
       dbGrid.innerHTML = `
         <div class="ifm-db-card">
           <div>
-            <div class="ifm-db-card-title">CRM Weekly Rollover Output (SQLite DB)</div>
-            <div class="ifm-db-card-sub">${crmDb.stored ? `${crmDb.row_count} part rows stored in DB (Ref: ${escHtml(crmDb.ref_date || "--")}) • Updated ${escHtml(crmUpdated)}` : "Will compute & save to SQLite DB automatically upon uploading CRM + Calendar + Mb51"}</div>
+            <div class="ifm-db-card-title">CRM Weekly Rollover Output (Database)</div>
+            <div class="ifm-db-card-sub">${crmDb.stored ? `${crmDb.row_count} part rows stored in DB (Ref: ${escHtml(crmDb.ref_date || "--")}) • Updated ${escHtml(crmUpdated)}` : "Will compute & save to the central MIS database automatically upon uploading CRM + Calendar + Mb51"}</div>
           </div>
           <span class="ifm-db-badge">${crmDb.stored ? "Saved in DB" : "Pending"}</span>
         </div>
         <div class="ifm-db-card">
           <div>
-            <div class="ifm-db-card-title">4M Deviations, Callouts &amp; Manpower Log (SQLite DB)</div>
+            <div class="ifm-db-card-title">4M Deviations, Callouts &amp; Manpower Log (Database)</div>
             <div class="ifm-db-card-sub">${dbSum.deviations_count || 0} 4M entries • ${dbSum.callouts_count || 0} callout notes • ${dbSum.manpower_actions_count || 0} HR/supervisor logs in ${escHtml(periodLabel)} DB</div>
           </div>
           <span class="ifm-db-badge">Auto-Saved</span>
@@ -7578,7 +7578,7 @@ export async function bootDashboardEngine() {
 
     setTxt(
       "ifm-footer-status",
-      `Database: /Input/Periods/${STATE.periodYm}/executive_mis.db (SQLite WAL) — ${presentCount}/${stdList.length} standard inputs loaded.`
+      `Database: ${periodLabel} Active Period Store — ${presentCount}/${stdList.length} standard inputs loaded.`
     );
   }
 
@@ -7616,7 +7616,7 @@ export async function bootDashboardEngine() {
   }
 
   async function reloadActivePeriodData() {
-    setUploadStatusBanner("info", `Reloading ${formatYMDisplay(STATE.periodYm)} from folder & SQLite database...`);
+    setUploadStatusBanner("info", `Reloading ${formatYMDisplay(STATE.periodYm)} from central MIS database...`);
     await loadAllDataFromServer(STATE.periodYm);
     await refreshInputFolderList();
     setUploadStatusBanner("ok", `✔ Reloaded ${formatYMDisplay(STATE.periodYm)} data & database successfully.`);
@@ -7668,7 +7668,7 @@ export async function bootDashboardEngine() {
         const uploadedList = (j.uploaded || []).map((u: any) => escHtml(u.savedAs)).join(", ");
         setUploadStatusBanner(
           "ok",
-          `✔ Uploaded ${j.uploaded_count} matched file(s) to <strong>${escHtml(formatYMDisplay(STATE.periodYm))}</strong> &amp; stored CRM Rollover in SQLite DB` +
+          `✔ Uploaded ${j.uploaded_count} matched file(s) to <strong>${escHtml(formatYMDisplay(STATE.periodYm))}</strong> &amp; stored CRM Rollover in Monthly Database` +
           (totalSkipped > 0 ? ` (${totalSkipped} non-matching file(s) automatically skipped)` : "") +
           `.<div style="font-weight:600;font-size:10px;margin-top:3px;opacity:0.9;">Saved: ${uploadedList}</div>`
         );
@@ -7727,7 +7727,7 @@ export async function bootDashboardEngine() {
       if (missing.length > 0) {
         subMeta.textContent = `Period: ${pLbl} (Empty DB — Missing: ${missing.join(", ")} • Click "Input Folder & Monthly DB" to upload)`;
       } else {
-        subMeta.textContent = `Period: ${pLbl} • Monthly SQLite DB Active • ${DATA.products?.length || 0} Products • Cutoff: ${CAL_MAP[STATE.selectedDate]?.display || STATE.selectedDate || "--"}`;
+        subMeta.textContent = `Period: ${pLbl} • Monthly Database Active • ${DATA.products?.length || 0} Products • Cutoff: ${CAL_MAP[STATE.selectedDate]?.display || STATE.selectedDate || "--"}`;
       }
     }
   }
@@ -8014,7 +8014,7 @@ export async function bootDashboardEngine() {
   }
 
   async function persistPlannerRows(rows: any[], successMsg: string): Promise<boolean> {
-    setRoleBanner("pl-status-msg", "info", "⏳ Saving shift-level production plan to monthly SQLite DB & recalculating dashboard...");
+    setRoleBanner("pl-status-msg", "info", "⏳ Saving shift-level production plan to Monthly Database & recalculating dashboard...");
     try {
       const res = await apiFetch("/api/planner/save", {
         method: "POST",

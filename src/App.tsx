@@ -684,7 +684,7 @@ const DASHBOARD_MARKUP = `
             <span class="panel-title">CRM Weekly Rollover Plan (Week 1 = CRM Base Plan; Week 2+ = Base Plan + Prior Week Delta Carryover)</span>
           </div>
           <div class="panel-tools">
-            <button class="tool-btn snap-btn" id="btn-run-crm-rollover" onclick="runCrmRolloverToDb()" title="Compute CRM Weekly Rollover and store output directly in this month's SQLite Database (no Excel file download)">⚡ Save CRM Rollover to DB</button>
+            <button class="tool-btn snap-btn" id="btn-run-crm-rollover" onclick="runCrmRolloverToDb()" title="Compute CRM Weekly Rollover and store output directly in this month's Monthly Database (no Excel file download)">⚡ Save CRM Rollover to DB</button>
             <span class="ctrl-lbl">Line:</span>
             <select id="sel-crm-line" class="slicer" onchange="renderCRMTab()">
               <option value="ALL">All Lines</option>
@@ -713,7 +713,7 @@ const DASHBOARD_MARKUP = `
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <span class="brand-badge" style="background:linear-gradient(135deg,#ea580c,#d97706);">DAILY EXECUTIVE UPDATE</span>
           <span style="font-size:10.5px;font-weight:700;color:var(--text-muted);" id="deu-sub-info">
-            Plan: Production Plan.xlsx • Weekly Rollover: Stored in Monthly SQLite DB • Actual: Mb51.xlsx • Click any Date bar/row to drill down to Materials
+            Plan: Production Plan.xlsx • Weekly Rollover: Stored in Monthly Database • Actual: Mb51.xlsx • Click any Date bar/row to drill down to Materials
           </span>
         </div>
 
@@ -1729,7 +1729,7 @@ const DASHBOARD_MARKUP = `
 
   <!-- FOOTER NOTE -->
   <footer class="footer-note">
-    <span><strong>Rule:</strong> Coverage &lt; 3 days must be included in Daily Monitoring; remove after coverage &gt; 6 days. Plant Stock from MB52.xlsx; Actual Receipts from MB51 (101 &amp; 102). All data loaded from single <code>/Input</code> folder + SQLite DB.</span>
+    <span><strong>Rule:</strong> Coverage &lt; 3 days must be included in Daily Monitoring; remove after coverage &gt; 6 days. Plant Stock from MB52.xlsx; Actual Receipts from MB51 (101 &amp; 102). All data loaded from the central MIS database.</span>
     <span>Executive Production &amp; RMPM Monitoring Presentation</span>
   </footer>
     </div><!-- /.app-main -->
@@ -1961,7 +1961,7 @@ const DASHBOARD_MARKUP = `
           <div class="ifm-hdr-icon">📑</div>
           <div>
             <div class="ifm-hdr-title">Input Folder &amp; Monthly Database Manager</div>
-            <div class="ifm-hdr-sub" id="ifm-hdr-sub-lbl">Active Period: Dec 2026 — Required Excel inputs &amp; outputs stored per month in SQLite DB</div>
+            <div class="ifm-hdr-sub" id="ifm-hdr-sub-lbl">Active Period: Dec 2026 — Required Excel inputs &amp; outputs stored per month in Monthly Database</div>
           </div>
         </div>
         <button class="btn-xs" onclick="closeInputFolderModal()" title="Close">✕</button>
@@ -2015,7 +2015,7 @@ const DASHBOARD_MARKUP = `
             </div>
             <button class="ifm-btn-reload" onclick="reloadActivePeriodData()">🔄 Reload from Folder &amp; DB</button>
           </div>
-          <div class="ifm-path-box" id="input-folder-path-lbl">/Input/Periods/2026-12</div>
+          <div class="ifm-path-box" id="input-folder-path-lbl">Dec 2026 Active Period Store</div>
         </div>
 
         <!-- TWO SIDE-BY-SIDE DASHED DROPZONES (SCREENSHOT 1) -->
@@ -2046,10 +2046,10 @@ const DASHBOARD_MARKUP = `
           <div class="ifm-files-grid" id="ifm-standard-files-grid"></div>
         </div>
 
-        <!-- LIVE PERSISTENT SQLITE DATABASE STORES (SCREENSHOT 1 BOTTOM CARDS) -->
+        <!-- LIVE PERSISTENT DATABASE STORES (SCREENSHOT 1 BOTTOM CARDS) -->
         <div>
           <div class="ifm-sec-hdr">
-            <span>LIVE PERSISTENT SQLITE DATABASE STORES FOR <span id="ifm-db-period-lbl">DEC 2026</span> (AUTO-SAVED, NO XLSX ROLLOVER FILE GENERATED)</span>
+            <span>LIVE PERSISTENT DATABASE STORES FOR <span id="ifm-db-period-lbl">DEC 2026</span> (AUTO-SAVED, NO XLSX ROLLOVER FILE GENERATED)</span>
           </div>
           <div class="ifm-db-grid" id="ifm-db-stores-grid"></div>
         </div>
