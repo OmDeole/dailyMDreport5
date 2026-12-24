@@ -5,7 +5,7 @@ import csv
 import io
 import math
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time as dt_time, timedelta
 from pathlib import PurePosixPath
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -88,13 +88,44 @@ def parse_excel_date_to_iso(val: Any) -> str:
     return ""
 
 
+def norm_dev_iso_date(raw_val: Any) -> str:
+    """Normalize 4M Target Date / Report_Date / Entry_Date to ISO YYYY-MM-DD (1:1 with normDevIsoDate)."""
+    if raw_val is None:
+        return ""
+    if isinstance(raw_val, (int, float)) and not isinstance(raw_val, bool):
+        if math.isfinite(raw_val) and 20000 < raw_val < 80000:
+            iso = excel_serial_to_iso(raw_val)
+            if iso:
+                return iso
+    if isinstance(raw_val, (datetime, date)):
+        return raw_val.strftime("%Y-%m-%d")
+    s = str(raw_val).strip()
+    if not s or s.lower() in ("nan", "none", "nat", "-", "--"):
+        return ""
+    m_iso = re.match(r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})", s)
+    if m_iso:
+        return f"{m_iso.group(1)}-{m_iso.group(2).zfill(2)}-{m_iso.group(3).zfill(2)}"
+    m_dmy = re.match(r"^(\d{1,2})[.\-/](\d{1,2})[.\-/](\d{2,4})", s)
+    if m_dmy:
+        yr = f"20{m_dmy.group(3)}" if len(m_dmy.group(3)) == 2 else m_dmy.group(3)
+        return f"{yr}-{m_dmy.group(2).zfill(2)}-{m_dmy.group(1).zfill(2)}"
+    m_iso_any = re.search(r"(\d{4}-\d{2}-\d{2})", s)
+    return m_iso_any.group(1) if m_iso_any else s
+
+
 def _serialize_cell(val: Any) -> Any:
     if val is None:
         return None
     if isinstance(val, bool):
         return val
     if isinstance(val, datetime):
+        if val.year < 1910:
+            return val.strftime("%H:%M:%S")
+        if val.hour or val.minute or val.second:
+            return val.strftime("%Y-%m-%d %H:%M:%S")
         return val.strftime("%Y-%m-%d")
+    if isinstance(val, dt_time):
+        return val.strftime("%H:%M:%S")
     if isinstance(val, date):
         return val.strftime("%Y-%m-%d")
     if isinstance(val, int):
@@ -189,7 +220,15 @@ def parse_workbook_bytes(data: bytes, filename: str) -> Tuple[Dict[str, Any], in
                     if cell.ctype == xlrd.XL_CELL_DATE:
                         try:
                             dt_tuple = xlrd.xldate_as_tuple(cell.value, book.datemode)
-                            row_vals.append(f"{dt_tuple[0]:04d}-{dt_tuple[1]:02d}-{dt_tuple[2]:02d}")
+                            if dt_tuple[:3] in ((0, 0, 0), (1899, 12, 30), (1900, 1, 1)):
+                                row_vals.append(f"{dt_tuple[3]:02d}:{dt_tuple[4]:02d}:{dt_tuple[5]:02d}")
+                            elif dt_tuple[3] or dt_tuple[4] or dt_tuple[5]:
+                                row_vals.append(
+                                    f"{dt_tuple[0]:04d}-{dt_tuple[1]:02d}-{dt_tuple[2]:02d} "
+                                    f"{dt_tuple[3]:02d}:{dt_tuple[4]:02d}:{dt_tuple[5]:02d}"
+                                )
+                            else:
+                                row_vals.append(f"{dt_tuple[0]:04d}-{dt_tuple[1]:02d}-{dt_tuple[2]:02d}")
                         except Exception:
                             row_vals.append(cell.value)
                     elif cell.ctype in (xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK):
@@ -265,9 +304,12 @@ def validate_parsed_workbook_for_slot(
     first_aoa = all_aoas[0]
 
     if slot == "calendar":
-        ok = _scan_header_match(
-            first_aoa,
-            lambda vals, _r: any("date" in v or v == "day" for v in vals),
+        ok = any(
+            _scan_header_match(
+                aoa,
+                lambda vals, _r: any("date" in v or v == "day" for v in vals),
+            )
+            for aoa in all_aoas
         )
         if not ok:
             raise ValueError(f"Invalid Calendar workbook '{label}': missing 'Date' header column.")
@@ -336,7 +378,7 @@ def validate_parsed_workbook_for_slot(
             lambda vals, _r: any(k in v for v in vals for k in ("material", "part", "product number"))
             and any(k in v for v in vals for k in ("movement", "mvt", "bwart"))
             and any(k in v for v in vals for k in ("quantity", "qty"))
-            and any("date" in v for v in vals),
+            and any(k in v for v in vals for k in ("date", "entered on", "created on", "cpudt")),
         )
         if not ok:
             raise ValueError(

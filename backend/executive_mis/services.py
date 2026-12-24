@@ -52,6 +52,7 @@ from .engine import (
     to_float,
 )
 from .excel_io import (
+    norm_dev_iso_date,
     parse_workbook_bytes,
     validate_parsed_workbook_for_slot,
     write_sheets_of_dicts_to_xlsx_bytes,
@@ -67,6 +68,7 @@ from .models import (
     ParsedWorkbookData,
     ReportingPeriod,
     ShiftActualEntry,
+    TodayEscalation,
     WorkflowAuditLog,
 )
 from .storage import build_object_key, get_mis_storage, guess_excel_content_type
@@ -139,6 +141,7 @@ def list_all_periods() -> List[Dict[str, Any]]:
 def get_period_db_summary(period_ym: str) -> Dict[str, Any]:
     safe_ym = normalize_period_ym(period_ym)
     dev_cnt = Deviation4M.objects.filter(period_ym=safe_ym).count()
+    today_esc_cnt = TodayEscalation.objects.filter(period_ym=safe_ym).count()
     co_cnt = DashboardCallout.objects.filter(period_ym=safe_ym).count()
     mp_cnt = ManpowerAction.objects.filter(period_ym=safe_ym).count()
     crm_row = CrmRolloverOutput.objects.filter(period_ym=safe_ym).first()
@@ -148,6 +151,7 @@ def get_period_db_summary(period_ym: str) -> Dict[str, Any]:
         "period_ym": safe_ym,
         "label": format_period_label(safe_ym),
         "deviations_count": dev_cnt,
+        "today_escalations_count": today_esc_cnt,
         "callouts_count": co_cnt,
         "manpower_actions_count": mp_cnt,
         "crm_rollover": (
@@ -204,10 +208,27 @@ def load_workbook_bundle_for_period(period_ym: str) -> WorkbookBundle:
 # ==============================================================================
 def get_deviations(period_ym: str) -> List[Dict[str, Any]]:
     safe_ym = normalize_period_ym(period_ym)
-    return [
-        d.to_frontend_dict()
-        for d in Deviation4M.objects.filter(period_ym=safe_ym).order_by("-updated_at_display", "-id")
-    ]
+    out: List[Dict[str, Any]] = []
+    for d in Deviation4M.objects.filter(period_ym=safe_ym).order_by("-updated_at_display", "-id"):
+        row = d.to_frontend_dict()
+        row["Target Date"] = norm_dev_iso_date(row.get("Target Date"))
+        row["Report_Date"] = norm_dev_iso_date(row.get("Report_Date"))
+        row["Entry_Date"] = norm_dev_iso_date(row.get("Entry_Date"))
+        out.append(row)
+    return out
+
+
+def get_today_escalations(period_ym: str) -> List[Dict[str, Any]]:
+    safe_ym = normalize_period_ym(period_ym)
+    prio_rank = {"Critical": 0, "High": 1, "Medium": 2}
+    rows = list(TodayEscalation.objects.filter(period_ym=safe_ym).order_by("-updated_at_display", "-id"))
+    rows.sort(
+        key=lambda r: (
+            -(int(r.plan_date.replace("-", "")) if ISO_DATE_RE.match(r.plan_date or "") else 0),
+            prio_rank.get(r.priority or "High", 1),
+        )
+    )
+    return [r.to_frontend_dict() for r in rows]
 
 
 def get_callouts(period_ym: str) -> List[Dict[str, Any]]:
@@ -371,6 +392,7 @@ def recompute_period_snapshot(
         wb_bundle,
         period_ym=safe_ym,
         deviations=get_deviations(safe_ym),
+        today_escalations=get_today_escalations(safe_ym),
         callouts=get_callouts(safe_ym),
         manpower_actions=get_manpower_actions_map(safe_ym),
         db_plan_rows=get_daily_plan_entries(safe_ym),
@@ -416,6 +438,7 @@ def get_live_dashboard_payload(
         meta["periods"] = list_all_periods()
         payload["meta"] = meta
         payload["deviations"] = get_deviations(safe_ym)
+        payload["today_escalations"] = get_today_escalations(safe_ym)
         payload["callouts"] = get_callouts(safe_ym)
         mp_actions = get_manpower_actions_map(safe_ym)
         payload["manpower_actions"] = mp_actions
@@ -451,6 +474,7 @@ def get_live_dashboard_payload(
             bundle,
             period_ym=safe_ym,
             deviations=get_deviations(safe_ym),
+            today_escalations=get_today_escalations(safe_ym),
             callouts=get_callouts(safe_ym),
             manpower_actions=get_manpower_actions_map(safe_ym),
             db_plan_rows=get_daily_plan_entries(safe_ym),
@@ -499,12 +523,12 @@ def _import_deviations_from_parsed_wb(
                 "issues": str(r.get("Issues") or "").strip(),
                 "action_taken": str(r.get("Action Taken") or "").strip(),
                 "responsible": str(r.get("Responsible") or "").strip(),
-                "target_date": str(r.get("Target Date") or "").strip(),
+                "target_date": norm_dev_iso_date(r.get("Target Date")),
                 "recoverable": str(r.get("Recoverable") or "Yes").strip(),
                 "escalation": str(r.get("Escalation") or "None").strip(),
                 "status": str(r.get("Status") or "Open").strip(),
                 "updated_at_display": str(r.get("Updated At") or _now_display()).strip(),
-                "report_date": str(r.get("Report_Date") or "").strip(),
+                "report_date": norm_dev_iso_date(r.get("Report_Date")),
                 "updated_by": user,
             },
         )
@@ -947,8 +971,8 @@ def save_deviation(
 
     shift_raw = str(entry.get("Shift") or (existing.shift if existing else "ALL")).strip().upper()
     norm_shift = shift_raw if shift_raw in ("A", "B", "C") else "ALL"
-    entry_date = str(entry.get("Entry_Date") or (existing.entry_date if existing else "")).strip()
-    report_date = str(entry.get("Report_Date") or (existing.report_date if existing else "") or entry_date).strip()
+    entry_date = norm_dev_iso_date(entry.get("Entry_Date") if entry.get("Entry_Date") is not None else (existing.entry_date if existing else ""))
+    report_date = norm_dev_iso_date(entry.get("Report_Date") if entry.get("Report_Date") is not None else (existing.report_date if existing else "")) or entry_date
     eff_entry_date = entry_date or report_date
 
     mf_val = str(entry.get("Mini Factory") or (existing.mini_factory if existing else "")).strip()
@@ -999,7 +1023,7 @@ def save_deviation(
         "issues": issues_val,
         "action_taken": action_val,
         "responsible": str(entry.get("Responsible") or "").strip(),
-        "target_date": str(entry.get("Target Date") or "").strip(),
+        "target_date": norm_dev_iso_date(entry.get("Target Date")),
         "recoverable": str(entry.get("Recoverable") or "Yes").strip(),
         "escalation": str(entry.get("Escalation") or "None").strip(),
         "status": str(entry.get("Status") or "Open").strip(),
@@ -1053,6 +1077,101 @@ def delete_deviation(period_ym: str, entry_id: str, user_obj: Optional[Any] = No
     safe_ym = normalize_period_ym(period_ym)
     Deviation4M.objects.filter(period_ym=safe_ym, entry_id=str(entry_id or "").strip()).delete()
     mirror_deviations_to_minio(safe_ym, user=user_obj)
+    return {"ok": True}
+
+
+# ==============================================================================
+# TODAY'S PRODUCTION PLAN ESCALATION CRUD (v40+)
+# ==============================================================================
+ALLOWED_TODAY_ESC_RISKS = frozenset(
+    {"Material", "Machine", "Man", "Method", "Quality", "Tooling", "Logistics", "Other"}
+)
+ALLOWED_TODAY_ESC_PRIORITIES = frozenset({"Critical", "High", "Medium"})
+ALLOWED_TODAY_ESC_STATUSES = frozenset({"Escalated", "In Progress", "Mitigated", "Closed"})
+
+
+def save_today_escalation(
+    period_ym: str,
+    entry: Dict[str, Any],
+    *,
+    actor: Optional[Dict[str, Any]] = None,
+    user_obj: Optional[Any] = None,
+) -> Tuple[int, Dict[str, Any]]:
+    safe_ym = normalize_period_ym(period_ym)
+    plan_date = norm_dev_iso_date(entry.get("Plan_Date"))
+    if not ISO_DATE_RE.match(plan_date):
+        return 400, {"ok": False, "error": "Valid Plan_Date (YYYY-MM-DD) is required."}
+
+    mf_val = str(entry.get("Mini Factory") or "").strip()
+    if not mf_val:
+        return 400, {"ok": False, "error": "Mini Factory is required."}
+
+    issue_val = str(entry.get("Issue / Bottleneck") or "").strip()
+    if not issue_val:
+        return 400, {"ok": False, "error": "Issue / Bottleneck is required."}
+
+    esc_id = str(entry.get("Esc_ID") or "").strip() or f"ESC_{int(time.time() * 1000)}"
+    existing = TodayEscalation.objects.filter(period_ym=safe_ym, esc_id=esc_id).first()
+
+    level_val = "MF" if str(entry.get("Level") or "PART").strip().upper() == "MF" else "PART"
+    risk_raw = str(entry.get("Risk Category") or "Material").strip()
+    risk_val = risk_raw if risk_raw in ALLOWED_TODAY_ESC_RISKS else "Material"
+    prio_raw = str(entry.get("Priority") or "High").strip()
+    prio_val = prio_raw if prio_raw in ALLOWED_TODAY_ESC_PRIORITIES else "High"
+    status_raw = str(entry.get("Status") or "Escalated").strip()
+    status_val = status_raw if status_raw in ALLOWED_TODAY_ESC_STATUSES else "Escalated"
+
+    now_disp = _now_display()
+    defaults = {
+        "plan_date": plan_date,
+        "level": level_val,
+        "mini_factory": mf_val,
+        "product_number": str(entry.get("Product Number") or "ALL").strip() or "ALL",
+        "product_name": str(entry.get("Product Name") or "").strip(),
+        "risk_category": risk_val,
+        "priority": prio_val,
+        "issue_bottleneck": issue_val,
+        "management_intervention": str(entry.get("Management Intervention") or "").strip(),
+        "escalated_to": str(entry.get("Escalated To") or "").strip(),
+        "action_owner": str(entry.get("Action Owner") or "").strip(),
+        "target_time": str(entry.get("Target Time") or "").strip(),
+        "status": status_val,
+        "updated_at_display": now_disp,
+        "updated_by": user_obj,
+    }
+
+    with transaction.atomic():
+        register_period(safe_ym, created_by=user_obj)
+        prev_status = existing.status if existing else "NEW"
+        obj, _ = TodayEscalation.objects.update_or_create(
+            period_ym=safe_ym,
+            esc_id=esc_id,
+            defaults=defaults,
+        )
+        if actor:
+            record_workflow_audit(
+                safe_ym,
+                item_type="TODAY_ESCALATION",
+                item_key=obj.esc_id,
+                entry_date=obj.plan_date,
+                mf=obj.mini_factory,
+                shift="ALL",
+                part=obj.product_number,
+                from_status=prev_status,
+                to_status=obj.status,
+                action="UPDATED_TODAY_ESC" if existing else "CREATED_TODAY_ESC",
+                actor_username=str(actor.get("username") or ""),
+                actor_name=str(actor.get("full_name") or actor.get("username") or ""),
+                actor_role=str(actor.get("role") or ""),
+                remark=f"[{obj.priority}/{obj.risk_category}] {obj.issue_bottleneck[:140]}",
+            )
+
+    return 200, {"ok": True, "record": obj.to_frontend_dict()}
+
+
+def delete_today_escalation(period_ym: str, esc_id: str) -> Dict[str, Any]:
+    safe_ym = normalize_period_ym(period_ym)
+    TodayEscalation.objects.filter(period_ym=safe_ym, esc_id=str(esc_id or "").strip()).delete()
     return {"ok": True}
 
 
@@ -1531,22 +1650,11 @@ def apply_workflow_transition(
             elif act == "RETURN":
                 to_status = "PENDING_MF_MANAGER"
             else:
-                return {"ok": False, "error": "Plant Head can APPROVE_TO_OP_HEAD, FINAL_APPROVE, or RETURN."}
+                return {"ok": False, "error": "Plant Head / Data Admin can APPROVE_TO_OP_HEAD, FINAL_APPROVE, or RETURN."}
             row.workflow_status = to_status
             row.plant_head_by = actor_name
             row.plant_head_at = now_iso
             row.plant_head_remark = rem
-        elif role == "OPERATION_HEAD":
-            if act == "FINAL_APPROVE":
-                to_status = "APPROVED_OPERATION_HEAD"
-            elif act == "RETURN":
-                to_status = "PENDING_PLANT_HEAD"
-            else:
-                return {"ok": False, "error": "Operation Head can FINAL_APPROVE or RETURN entries."}
-            row.workflow_status = to_status
-            row.op_head_by = actor_name
-            row.op_head_at = now_iso
-            row.op_head_remark = rem
         else:
             return {"ok": False, "error": "Your role cannot approve workflow items."}
 
@@ -1638,20 +1746,27 @@ def apply_workflow_transition(
         elif act == "RETURN":
             to_status = "PENDING_MF_MANAGER"
         else:
-            return {"ok": False, "error": "Plant Head can APPROVE_TO_OP_HEAD, FINAL_APPROVE, or RETURN."}
+            return {"ok": False, "error": "Plant Head / Data Admin can APPROVE_TO_OP_HEAD, FINAL_APPROVE, or RETURN."}
+        u = mf_4m_update or {}
+        if u.get("category_4m"):
+            dev.category_4m = str(u["category_4m"]).strip()
+        if "issues" in u and u["issues"] is not None:
+            dev.issues = str(u["issues"]).strip()
+        if "action_taken" in u and u["action_taken"] is not None:
+            dev.action_taken = str(u["action_taken"]).strip()
+        if "responsible" in u and u["responsible"] is not None:
+            dev.responsible = str(u["responsible"]).strip()
+        if "target_date" in u and u["target_date"] is not None:
+            dev.target_date = norm_dev_iso_date(u["target_date"])
+        if u.get("recoverable"):
+            dev.recoverable = str(u["recoverable"]).strip()
+        if u.get("escalation"):
+            dev.escalation = str(u["escalation"]).strip()
+        if u.get("status"):
+            dev.status = str(u["status"]).strip()
         dev.workflow_status = to_status
         dev.plant_head_by = actor_name
         dev.plant_head_remark = rem
-    elif role == "OPERATION_HEAD":
-        if act == "FINAL_APPROVE":
-            to_status = "APPROVED_OPERATION_HEAD"
-        elif act == "RETURN":
-            to_status = "PENDING_PLANT_HEAD"
-        else:
-            return {"ok": False, "error": "Operation Head can FINAL_APPROVE or RETURN."}
-        dev.workflow_status = to_status
-        dev.op_head_by = actor_name
-        dev.op_head_remark = rem
     else:
         return {"ok": False, "error": "Your role cannot perform workflow actions on 4M deviations."}
 

@@ -14,12 +14,14 @@ from executive_mis.constants import (
     get_default_period_ym,
     is_valid_period_ym,
 )
+from executive_mis.excel_io import norm_dev_iso_date
 from executive_mis.models import (
     DailyPlanEntry,
     DashboardCallout,
     Deviation4M,
     ManpowerAction,
     ShiftActualEntry,
+    TodayEscalation,
     WorkflowAuditLog,
 )
 
@@ -62,6 +64,7 @@ class Command(BaseCommand):
     def _import_legacy_sqlite(self, db_path: Path, period_ym: str) -> dict:
         counts = {
             "deviations": 0,
+            "today_escalations": 0,
             "callouts": 0,
             "manpower_actions": 0,
             "daily_plan_entries": 0,
@@ -98,14 +101,14 @@ class Command(BaseCommand):
                             "issues": str(d.get("Issues") or ""),
                             "action_taken": str(d.get("Action_Taken") or ""),
                             "responsible": str(d.get("Responsible") or ""),
-                            "target_date": str(d.get("Target_Date") or ""),
+                            "target_date": norm_dev_iso_date(d.get("Target_Date")),
                             "recoverable": str(d.get("Recoverable") or "Yes"),
                             "escalation": str(d.get("Escalation") or "None"),
                             "status": str(d.get("Status") or "Open"),
                             "updated_at_display": str(d.get("Updated_At") or ""),
-                            "report_date": str(d.get("Report_Date") or ""),
+                            "report_date": norm_dev_iso_date(d.get("Report_Date")),
                             "shift": str(d.get("Shift") or "ALL"),
-                            "entry_date": str(d.get("Entry_Date") or ""),
+                            "entry_date": norm_dev_iso_date(d.get("Entry_Date")),
                             "workflow_status": str(d.get("Workflow_Status") or "PENDING_MF_MANAGER"),
                             "created_by": str(d.get("Created_By") or ""),
                             "created_by_role": str(d.get("Created_By_Role") or ""),
@@ -123,6 +126,34 @@ class Command(BaseCommand):
                         },
                     )
                     counts["deviations"] += 1
+
+            if "today_escalations" in tables:
+                for r in conn.execute("SELECT * FROM today_escalations").fetchall():
+                    d = dict(r)
+                    esc_id = str(d.get("Esc_ID") or "").strip()
+                    if not esc_id:
+                        continue
+                    TodayEscalation.objects.update_or_create(
+                        period_ym=period_ym,
+                        esc_id=esc_id,
+                        defaults={
+                            "plan_date": norm_dev_iso_date(d.get("Plan_Date")),
+                            "level": str(d.get("Level") or "PART"),
+                            "mini_factory": str(d.get("Mini_Factory") or ""),
+                            "product_number": str(d.get("Product_Number") or "ALL"),
+                            "product_name": str(d.get("Product_Name") or ""),
+                            "risk_category": str(d.get("Risk_Category") or "Material"),
+                            "priority": str(d.get("Priority") or "High"),
+                            "issue_bottleneck": str(d.get("Issue_Bottleneck") or ""),
+                            "management_intervention": str(d.get("Management_Intervention") or ""),
+                            "escalated_to": str(d.get("Escalated_To") or ""),
+                            "action_owner": str(d.get("Action_Owner") or ""),
+                            "target_time": str(d.get("Target_Time") or ""),
+                            "status": str(d.get("Status") or "Escalated"),
+                            "updated_at_display": str(d.get("Updated_At") or ""),
+                        },
+                    )
+                    counts["today_escalations"] += 1
 
             if "callouts" in tables:
                 for r in conn.execute("SELECT * FROM callouts").fetchall():

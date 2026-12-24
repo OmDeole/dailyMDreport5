@@ -13,19 +13,32 @@ from .constants import (
     FILE_SLOTS,
     SLOT_MAP,
 )
+from .data_hub import (
+    can_actor_bulk_upload,
+    can_actor_edit_dataset,
+    get_dataset_id_for_slot,
+)
 
 OPEN_MODE_ACTOR: Dict[str, Any] = {
     "user_id": "USR_OPEN",
     "username": "open_admin",
     "full_name": "Standalone Open Mode",
-    "role": "OPERATION_HEAD",
-    "role_label": "Operation Head",
+    "role": "DATA_ADMIN",
+    "role_label": "Data Admin",
     "assigned_mf": "ALL",
     "assigned_shift": "ALL",
     "is_active": 1,
     "created_at": "",
     "updated_at": "",
 }
+
+
+def is_unrestricted_superuser(user: Any, safe_user: Optional[Dict[str, Any]]) -> bool:
+    """True for monolith superusers without a restrictive plant role (or explicit DATA_ADMIN)."""
+    if user is None or not getattr(user, "is_superuser", False):
+        return False
+    role = str((safe_user or {}).get("role") or "").upper()
+    return role in ("", "DATA_ADMIN", "EXECUTIVE_VIEWER")
 
 
 def is_auth_enforced() -> bool:
@@ -68,7 +81,7 @@ def check_plant_roles(
 ) -> Tuple[Optional[int], Optional[Dict[str, Any]], Optional[Any], Optional[Dict[str, Any]]]:
     """Verify actor holds one of `allowed_roles`.
 
-    In standalone open mode (MIS_ENFORCE_AUTH=False), anonymous callers act as OPERATION_HEAD.
+    In standalone open mode (MIS_ENFORCE_AUTH=False), anonymous callers act as DATA_ADMIN.
     Signed-in callers in open mode still have their role rules enforced.
     """
     user, safe_user, _, is_open_anon = get_request_actor(request)
@@ -78,7 +91,7 @@ def check_plant_roles(
     if is_open_anon:
         return None, None, None, safe_user
 
-    if allow_superuser and user is not None and getattr(user, "is_superuser", False):
+    if allow_superuser and is_unrestricted_superuser(user, safe_user):
         return None, None, user, safe_user
 
     role = str(safe_user.get("role") or "").upper()
@@ -92,17 +105,61 @@ def check_plant_roles(
     return None, None, user, safe_user
 
 
-def _user_can_upload_slot(user: Any, slot: str) -> bool:
-    if user is None:
-        return False
-    if getattr(user, "is_superuser", False):
+def actor_can_access_slot(
+    user: Any,
+    safe_user: Optional[Dict[str, Any]],
+    slot: str,
+    *,
+    is_open_anon: bool = False,
+) -> bool:
+    """Enforce RBAC PDF §5 per-dataset matrix + monolith per-slot upload_* permissions."""
+    if is_open_anon:
         return True
-    if user.has_perm("executive_mis.upload_all_mis_files"):
+    if is_unrestricted_superuser(user, safe_user):
         return True
-    spec = SLOT_MAP.get(slot)
-    if not spec:
-        return False
-    return bool(user.has_perm(f"executive_mis.{spec.perm_codename}"))
+    ds_id = get_dataset_id_for_slot(slot)
+    if ds_id:
+        return can_actor_edit_dataset(user, safe_user, ds_id, is_open_mode=is_open_anon)
+    # Non-Data-Hub slots such as deviation_log
+    role = str((safe_user or {}).get("role") or "").upper()
+    if role in ("DATA_ADMIN", "PLANT_HEAD"):
+        return True
+    if role == "EXECUTIVE_VIEWER" and user is not None:
+        if user.has_perm("executive_mis.upload_all_mis_files"):
+            return True
+        spec = SLOT_MAP.get(slot)
+        if spec and user.has_perm(f"executive_mis.{spec.perm_codename}"):
+            return True
+    return False
+
+
+def check_legacy_input_files_access(
+    request: HttpRequest,
+) -> Tuple[Optional[int], Optional[Dict[str, Any]], Optional[Any], Optional[Dict[str, Any]], bool]:
+    """RBAC PDF §5 Legacy API Note: allow DATA_ADMIN, PLANT_HEAD, PRODUCTION_PLANNER,
+    PRODUCTION_COORDINATOR, plus monolith functional uploaders holding any upload_* perm.
+    Block OPERATION_HEAD, MF_MANAGER, SHIFT_SUPERVISOR, TEAM_LEADER, and plain viewers.
+    """
+    user, safe_user, _, is_open_anon = get_request_actor(request)
+    if safe_user is None:
+        return 401, {"ok": False, "error": "Authentication required. Please sign in."}, None, None, False
+    if is_open_anon or is_unrestricted_superuser(user, safe_user):
+        return None, None, user, safe_user, is_open_anon
+
+    role = str(safe_user.get("role") or "").upper()
+    if role in ("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_PLANNER", "PRODUCTION_COORDINATOR"):
+        return None, None, user, safe_user, False
+    if role == "EXECUTIVE_VIEWER" and user is not None:
+        for code in ALL_UPLOAD_PERM_CODENAMES:
+            if user.has_perm(f"executive_mis.{code}"):
+                return None, None, user, safe_user, False
+    return (
+        403,
+        {"ok": False, "error": f"Access denied for role {safe_user.get('role_label', role)}."},
+        user,
+        safe_user,
+        False,
+    )
 
 
 def check_upload_slots_access(
@@ -117,10 +174,8 @@ def check_upload_slots_access(
         return None, None, None, safe_user
 
     denied_files: List[Dict[str, str]] = []
-    role = str(safe_user.get("role") or "").upper()
     for slot, fname in matched_items:
-        # Team Leaders and Shift Supervisors cannot upload unless explicitly granted Django upload permission
-        if not _user_can_upload_slot(user, slot):
+        if not actor_can_access_slot(user, safe_user, slot, is_open_anon=False):
             spec = SLOT_MAP.get(slot)
             denied_files.append({
                 "file": fname,
@@ -147,22 +202,26 @@ def check_action_permission(
     perm_codename: str,
     allowed_roles: Optional[Sequence[str]] = None,
 ) -> Tuple[Optional[int], Optional[Dict[str, Any]], Optional[Any], Optional[Dict[str, Any]]]:
+    """Enforce RBAC PDF §4 Action Matrix strictly for plant roles; allow monolith perm fallback for EXECUTIVE_VIEWER."""
     user, safe_user, _, is_open_anon = get_request_actor(request)
     if safe_user is None:
         return 401, {"ok": False, "error": "Authentication required. Please sign in."}, None, None
     if is_open_anon:
         return None, None, None, safe_user
-    if user is not None and getattr(user, "is_superuser", False):
+    if is_unrestricted_superuser(user, safe_user):
         return None, None, user, safe_user
-    if user is not None and user.has_perm(f"executive_mis.{perm_codename}"):
+
+    role = str(safe_user.get("role") or "").upper()
+    if allowed_roles and role in set(allowed_roles):
         return None, None, user, safe_user
-    if allowed_roles and str(safe_user.get("role") or "").upper() in set(allowed_roles):
+    if role == "EXECUTIVE_VIEWER" and user is not None and user.has_perm(f"executive_mis.{perm_codename}"):
         return None, None, user, safe_user
+
     return (
         403,
         {
             "ok": False,
-            "error": f"Access denied: missing permission executive_mis.{perm_codename}.",
+            "error": f"Access denied for role {safe_user.get('role_label', role)}.",
         },
         user,
         safe_user,
@@ -172,27 +231,19 @@ def check_action_permission(
 def check_period_create_access(
     request: HttpRequest,
 ) -> Tuple[Optional[int], Optional[Dict[str, Any]], Optional[Any], Optional[Dict[str, Any]]]:
-    """Allow planner/coordinator/MF mgr/heads/data_admin, manage_mis_periods, or any upload perm."""
+    """RBAC PDF A1: allow DATA_ADMIN, PLANT_HEAD, PRODUCTION_PLANNER (plus monolith uploaders)."""
     user, safe_user, _, is_open_anon = get_request_actor(request)
     if safe_user is None:
         return 401, {"ok": False, "error": "Authentication required. Please sign in."}, None, None
     if is_open_anon:
         return None, None, None, safe_user
-    if user is not None and getattr(user, "is_superuser", False):
+    if is_unrestricted_superuser(user, safe_user):
         return None, None, user, safe_user
 
     role = str(safe_user.get("role") or "").upper()
-    allowed_roles = {
-        "DATA_ADMIN",
-        "PRODUCTION_PLANNER",
-        "PRODUCTION_COORDINATOR",
-        "MF_MANAGER",
-        "PLANT_HEAD",
-        "OPERATION_HEAD",
-    }
-    if role in allowed_roles:
+    if role in ("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_PLANNER"):
         return None, None, user, safe_user
-    if user is not None:
+    if role == "EXECUTIVE_VIEWER" and user is not None:
         if user.has_perm("executive_mis.manage_mis_periods"):
             return None, None, user, safe_user
         for code in ALL_UPLOAD_PERM_CODENAMES:
@@ -210,7 +261,8 @@ def check_period_create_access(
 def get_user_permissions_summary(request: HttpRequest) -> Dict[str, Any]:
     user, safe_user, _, is_open_anon = get_request_actor(request)
     authenticated = user is not None
-    is_super = bool(user is not None and getattr(user, "is_superuser", False))
+    is_super = is_unrestricted_superuser(user, safe_user)
+    role = str((safe_user or {}).get("role") or "").upper()
 
     if is_open_anon or is_super:
         upload_slots = {s.slot: True for s in FILE_SLOTS}
@@ -220,7 +272,10 @@ def get_user_permissions_summary(request: HttpRequest) -> Dict[str, Any]:
             + [f"executive_mis.{code}" for code, _ in ACTION_PERMISSIONS]
         )
     elif user is not None:
-        upload_slots = {s.slot: _user_can_upload_slot(user, s.slot) for s in FILE_SLOTS}
+        upload_slots = {
+            s.slot: actor_can_access_slot(user, safe_user, s.slot, is_open_anon=False)
+            for s in FILE_SLOTS
+        }
         action_perms = {
             code: bool(user.has_perm(f"executive_mis.{code}"))
             for code, _ in ACTION_PERMISSIONS
@@ -233,29 +288,67 @@ def get_user_permissions_summary(request: HttpRequest) -> Dict[str, Any]:
         action_perms = {code: False for code, _ in ACTION_PERMISSIONS}
         all_perms = []
 
+    can_bulk = can_actor_bulk_upload(user, safe_user, is_open_mode=is_open_anon)
+    can_periods = bool(
+        is_open_anon
+        or is_super
+        or role in ("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_PLANNER")
+        or (role == "EXECUTIVE_VIEWER" and (action_perms.get("manage_mis_periods") or any(upload_slots.values())))
+    )
+    can_4m = bool(
+        is_open_anon
+        or is_super
+        or role in ("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_COORDINATOR", "MF_MANAGER", "SHIFT_SUPERVISOR", "TEAM_LEADER")
+        or (role == "EXECUTIVE_VIEWER" and action_perms.get("manage_4m_deviations"))
+    )
+    can_del_4m = bool(
+        is_open_anon
+        or is_super
+        or role in ("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_COORDINATOR", "MF_MANAGER")
+        or (role == "EXECUTIVE_VIEWER" and action_perms.get("manage_4m_deviations"))
+    )
+    can_wf = bool(is_open_anon or is_super or role in ("DATA_ADMIN", "PLANT_HEAD"))
+    can_callouts = bool(
+        is_open_anon
+        or is_super
+        or role in ("DATA_ADMIN", "PLANT_HEAD")
+        or (role == "EXECUTIVE_VIEWER" and action_perms.get("manage_callouts"))
+    )
+    can_mp = bool(
+        is_open_anon
+        or is_super
+        or role in ("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_COORDINATOR", "MF_MANAGER")
+        or (role == "EXECUTIVE_VIEWER" and action_perms.get("manage_manpower_actions"))
+    )
+    can_crm = bool(
+        is_open_anon
+        or is_super
+        or role in ("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_PLANNER")
+        or (role == "EXECUTIVE_VIEWER" and action_perms.get("run_crm_rollover"))
+    )
+    can_users = bool(is_open_anon or is_super or role == "DATA_ADMIN")
+    can_exec_export = bool(is_open_anon or is_super or role in ("DATA_ADMIN", "PLANT_HEAD"))
+
     return {
         "ok": True,
         "authenticated": authenticated,
         "auth_enforced": is_auth_enforced(),
         "open_mode": is_open_anon,
-        "is_superuser": is_super,
+        "is_superuser": bool(user is not None and getattr(user, "is_superuser", False)),
         "username": user.get_username() if user is not None else (safe_user.get("username") if safe_user else ""),
         "plant_user": safe_user,
         "groups": list(user.groups.values_list("name", flat=True)) if user is not None else [],
         "permissions": all_perms,
         "upload_slots": upload_slots,
         "actions": action_perms,
-        "can_bulk_upload": bool(is_open_anon or is_super or action_perms.get("upload_all_mis_files")),
-        "can_manage_periods": bool(
-            is_open_anon
-            or is_super
-            or action_perms.get("manage_mis_periods")
-            or any(upload_slots.values())
-        ),
-        "can_manage_4m": bool(is_open_anon or is_super or action_perms.get("manage_4m_deviations")),
-        "can_manage_callouts": bool(is_open_anon or is_super or action_perms.get("manage_callouts")),
-        "can_manage_manpower_actions": bool(
-            is_open_anon or is_super or action_perms.get("manage_manpower_actions")
-        ),
-        "can_run_crm_rollover": bool(is_open_anon or is_super or action_perms.get("run_crm_rollover")),
+        "can_bulk_upload": can_bulk,
+        "can_manage_periods": can_periods,
+        "can_manage_4m": can_4m,
+        "can_delete_4m": can_del_4m,
+        "can_manage_workflow": can_wf,
+        "can_manage_callouts": can_callouts,
+        "can_manage_manpower_actions": can_mp,
+        "can_run_crm_rollover": can_crm,
+        "can_manage_users": can_users,
+        "can_export_exec": can_exec_export,
     }

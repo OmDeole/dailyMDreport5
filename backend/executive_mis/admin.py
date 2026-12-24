@@ -22,6 +22,7 @@ from .models import (
     ParsedWorkbookData,
     ReportingPeriod,
     ShiftActualEntry,
+    TodayEscalation,
     WorkflowAuditLog,
 )
 from .storage import get_mis_storage, guess_excel_content_type
@@ -204,6 +205,33 @@ class Deviation4MAdmin(admin.ModelAdmin):
     )
     list_filter = ("period_ym", "mini_factory", "category_4m", "status", "workflow_status", "shift")
     search_fields = ("entry_id", "key", "product_number", "product_name", "issues", "responsible")
+
+
+@admin.register(TodayEscalation)
+class TodayEscalationAdmin(admin.ModelAdmin):
+    list_display = (
+        "period_ym",
+        "esc_id",
+        "plan_date",
+        "mini_factory",
+        "product_number",
+        "risk_category",
+        "priority",
+        "status",
+        "escalated_to",
+        "action_owner",
+        "updated_at_display",
+    )
+    list_filter = ("period_ym", "mini_factory", "priority", "status", "risk_category")
+    search_fields = (
+        "esc_id",
+        "product_number",
+        "product_name",
+        "issue_bottleneck",
+        "management_intervention",
+        "escalated_to",
+        "action_owner",
+    )
 
 
 @admin.register(DashboardCallout)

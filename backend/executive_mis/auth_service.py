@@ -108,33 +108,33 @@ GROUP_PERMISSION_SPECS: Dict[str, Tuple[str, ...]] = {
         "manage_4m_deviations",
         "manage_manpower_actions",
     ),
-    # Plant-role groups
+    # Plant-role groups (strictly aligned with RBAC Documentation PDF)
     "Data_Admin": tuple(sorted(ALL_MIS_PERM_CODENAMES)),
-    "Operation_Head": tuple(sorted(ALL_MIS_PERM_CODENAMES)),
     "Plant_Head": tuple(sorted(ALL_MIS_PERM_CODENAMES)),
+    "Operation_Head": (
+        "view_mis_dashboard",
+    ),
     "Production_Planner": (
-        "upload_crm",
-        "upload_prod_plan",
-        "upload_demand",
+        "upload_master",
         "upload_calendar",
+        "upload_crm",
+        "upload_demand",
+        "upload_price",
+        "upload_exchange",
+        "upload_rmpm",
+        "upload_prod_plan",
         "manage_mis_periods",
         "run_crm_rollover",
         "view_mis_dashboard",
     ),
     "Production_Coordinator": (
-        "upload_prod_plan",
-        "manage_mis_periods",
         "manage_4m_deviations",
-        "run_crm_rollover",
+        "manage_manpower_actions",
         "view_mis_dashboard",
     ),
     "MF_Manager": (
-        "upload_prod_plan",
-        "manage_mis_periods",
         "manage_4m_deviations",
-        "manage_callouts",
         "manage_manpower_actions",
-        "run_crm_rollover",
         "view_mis_dashboard",
     ),
     "Shift_Supervisor": (
@@ -236,7 +236,7 @@ def get_or_infer_user_scope(user: Any) -> MisUserScope:
         return MisUserScope(
             user=user,
             full_name=full_name,
-            role="OPERATION_HEAD",
+            role="DATA_ADMIN",
             assigned_mf="ALL",
             assigned_shift="ALL",
         )
@@ -248,12 +248,12 @@ def get_or_infer_user_scope(user: Any) -> MisUserScope:
         s_low = sfx.lower()
         return any(g == s_low or g.endswith(f"_{s_low}") for g in low_names)
 
-    if has_suffix("admin") or has_suffix("operation_head"):
-        role, mf = "OPERATION_HEAD", "ALL"
-    elif has_suffix("data_admin"):
+    if has_suffix("admin") or has_suffix("data_admin"):
         role, mf = "DATA_ADMIN", "ALL"
     elif has_suffix("plant_head"):
         role, mf = "PLANT_HEAD", "ALL"
+    elif has_suffix("operation_head"):
+        role, mf = "OPERATION_HEAD", "ALL"
     elif has_suffix("production_planner") or has_suffix("ppc_planner"):
         role, mf = "PRODUCTION_PLANNER", "ALL"
     elif has_suffix("mf_manager"):
@@ -407,8 +407,8 @@ def ensure_default_role_accounts() -> None:
 def list_login_dropdown_users() -> List[Dict[str, Any]]:
     role_order = {
         "DATA_ADMIN": 1,
-        "OPERATION_HEAD": 2,
-        "PLANT_HEAD": 3,
+        "PLANT_HEAD": 2,
+        "OPERATION_HEAD": 3,
         "PRODUCTION_PLANNER": 4,
         "MF_MANAGER": 5,
         "PRODUCTION_COORDINATOR": 6,
@@ -488,7 +488,7 @@ def bootstrap_first_run_admin(
         }
 
     uname = str(username or "").strip().lower()
-    fname = str(full_name or "").strip() or "Operation Head"
+    fname = str(full_name or "").strip() or "Data Admin"
     pw = str(password or "")
     if not USERNAME_RE.match(uname):
         return 400, {
@@ -517,11 +517,11 @@ def bootstrap_first_run_admin(
         admin_scope = MisUserScope.objects.create(
             user=admin_user,
             full_name=fname,
-            role="OPERATION_HEAD",
+            role="DATA_ADMIN",
             assigned_mf="ALL",
             assigned_shift="ALL",
         )
-        for g_name in ("MIS_Admin", "MIS_Operation_Head"):
+        for g_name in ("MIS_Admin", "MIS_Data_Admin"):
             if g_name in groups:
                 admin_user.groups.add(groups[g_name])
 
@@ -530,6 +530,7 @@ def bootstrap_first_run_admin(
             to_seed: List[Tuple[str, str, str, str]] = [
                 ("data_admin", "Data Admin", "DATA_ADMIN", "ALL"),
                 ("plant_head", "Plant Head", "PLANT_HEAD", "ALL"),
+                ("op_head", "Operation Head", "OPERATION_HEAD", "ALL"),
                 ("planner", "Production Planner", "PRODUCTION_PLANNER", "ALL"),
                 ("shift_supervisor", "Plant Shift Supervisor", "SHIFT_SUPERVISOR", "ALL"),
             ]
@@ -592,9 +593,9 @@ def login_with_credentials(
     if not pw_required:
         ensure_default_role_accounts()
 
-    # Optional ADMIN_PASSCODE superuser Operation Head override
+    # Optional ADMIN_PASSCODE superuser Data Admin override
     env_pass = str(getattr(settings, "ADMIN_PASSCODE", "") or "").strip()
-    if env_pass and uname in ("admin", "ophead") and pw and hmac.compare_digest(pw, env_pass):
+    if env_pass and uname in ("admin", "data_admin", "ophead") and pw and hmac.compare_digest(pw, env_pass):
         groups = ensure_mis_roles_and_permissions()
         admin_user = User.objects.filter(username__iexact=uname).first()
         if admin_user is None:
@@ -612,13 +613,13 @@ def login_with_credentials(
         scope, _ = MisUserScope.objects.update_or_create(
             user=admin_user,
             defaults={
-                "full_name": "Operation Head (Admin)",
-                "role": "OPERATION_HEAD",
+                "full_name": "Data Admin",
+                "role": "DATA_ADMIN",
                 "assigned_mf": "ALL",
                 "assigned_shift": "ALL",
             },
         )
-        for g_name in ("MIS_Admin", "MIS_Operation_Head"):
+        for g_name in ("MIS_Admin", "MIS_Data_Admin"):
             if g_name in groups:
                 admin_user.groups.add(groups[g_name])
         _perform_django_login(request, admin_user, "ALL")

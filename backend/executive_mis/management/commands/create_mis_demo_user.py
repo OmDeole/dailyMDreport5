@@ -1,16 +1,17 @@
-"""Idempotently create a full-access Operation Head demo user."""
+"""Idempotently create a full-access Data Admin demo user."""
 from __future__ import annotations
 
 from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand
 from django.db import transaction
 
-from executive_mis.auth_service import ensure_mis_roles_and_permissions
+from executive_mis.auth_service import ROLE_TO_GROUP_SUFFIX, ensure_mis_roles_and_permissions
+from executive_mis.constants import ALLOWED_ROLES
 from executive_mis.models import MisUserScope
 
 
 class Command(BaseCommand):
-    help = "Idempotently create or update the full-access Operation Head demo user."
+    help = "Idempotently create or update the full-access Data Admin demo user."
 
     def add_arguments(self, parser) -> None:
         parser.add_argument(
@@ -28,17 +29,27 @@ class Command(BaseCommand):
         parser.add_argument(
             "--full-name",
             type=str,
-            default="Demo Full Access (Operation Head)",
+            default="Demo Full Access (Data Admin)",
             help="Display full name for MisUserScope.",
+        )
+        parser.add_argument(
+            "--role",
+            type=str,
+            default="DATA_ADMIN",
+            help="Plant role for the demo user (default: DATA_ADMIN).",
         )
 
     def handle(self, *args, **options) -> None:
         User = get_user_model()
         username = str(options["username"]).strip().lower()
         password = str(options["password"])
-        full_name = str(options["full_name"]).strip() or "Demo Full Access (Operation Head)"
+        full_name = str(options["full_name"]).strip() or "Demo Full Access (Data Admin)"
+        role = str(options["role"] or "DATA_ADMIN").strip().upper()
+        if role not in ALLOWED_ROLES:
+            role = "DATA_ADMIN"
 
         groups = ensure_mis_roles_and_permissions()
+        role_group_name = f"MIS_{ROLE_TO_GROUP_SUFFIX.get(role, 'Data_Admin')}"
         with transaction.atomic():
             user, created = User.objects.get_or_create(
                 username=username,
@@ -58,19 +69,19 @@ class Command(BaseCommand):
                 user=user,
                 defaults={
                     "full_name": full_name,
-                    "role": "OPERATION_HEAD",
+                    "role": role,
                     "assigned_mf": "ALL",
                     "assigned_shift": "ALL",
                 },
             )
 
-            for g_name in ("MIS_Admin", "MIS_Operation_Head"):
+            for g_name in ("MIS_Admin", role_group_name):
                 if g_name in groups:
                     user.groups.add(groups[g_name])
 
         verb = "Created" if created else "Updated"
         self.stdout.write(
             self.style.SUCCESS(
-                f"{verb} demo user '{username}' (role=OPERATION_HEAD, superuser=True, groups=MIS_Admin+MIS_Operation_Head)."
+                f"{verb} demo user '{username}' (role={role}, superuser=True, groups=MIS_Admin+{role_group_name})."
             )
         )

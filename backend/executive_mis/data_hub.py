@@ -18,7 +18,7 @@ from .constants import (
     mf_matches,
     normalize_period_ym,
 )
-from .engine import WorkbookBundle, merge_production_plan_rows, to_float
+from .engine import WorkbookBundle, is_tz_sheet_name, merge_production_plan_rows, to_float
 from .excel_io import parse_excel_date_to_iso, write_sheets_of_aoa_to_xlsx_bytes
 
 
@@ -46,49 +46,49 @@ DATASET_SPECS: Tuple[DatasetSpec, ...] = (
         id="master", code="U4", title="Part Master", file_name="Master.xlsx",
         category="MASTER", frequency_label="Master Data",
         description="Part numbers, descriptions, production lines & Mini Factory mapping used across all forms.",
-        slot="master", allowed_roles=("DATA_ADMIN", "OPERATION_HEAD", "PLANT_HEAD", "PRODUCTION_PLANNER"),
+        slot="master", allowed_roles=("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_PLANNER"),
         rel_dest="Master.xlsx",
     ),
     DatasetSpec(
         id="calendar", code="U1", title="Working Calendar", file_name="Calendar.xlsx",
         category="MONTHLY", frequency_label="Monthly once (Editable)", editable_monthly_note=True,
         description="Daily working-day flags (1 = Working, 0 = Holiday) and week numbers (WK01–WK05).",
-        slot="calendar", allowed_roles=("DATA_ADMIN", "OPERATION_HEAD", "PLANT_HEAD", "PRODUCTION_PLANNER"),
+        slot="calendar", allowed_roles=("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_PLANNER"),
         rel_dest="Calendar.xlsx",
     ),
     DatasetSpec(
         id="crm", code="U2", title="CRM Weekly Plan", file_name="CRM.xlsx",
         category="MONTHLY", frequency_label="Monthly once (Editable)", editable_monthly_note=True,
         description="Line-wise weekly Plan & Act quantities (WK01–WK05) feeding CRM rollover.",
-        slot="crm", allowed_roles=("DATA_ADMIN", "OPERATION_HEAD", "PLANT_HEAD", "PRODUCTION_PLANNER"),
+        slot="crm", allowed_roles=("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_PLANNER"),
         rel_dest="CRM.xlsx", is_multi_sheet=True,
     ),
     DatasetSpec(
         id="demand", code="U3", title="Monthly Demand & Target", file_name="Demand.xlsx",
         category="MONTHLY", frequency_label="Monthly once (Editable)", editable_monthly_note=True,
         description="Monthly production plan & 100% target quantities per part and Mini Factory.",
-        slot="demand", allowed_roles=("DATA_ADMIN", "OPERATION_HEAD", "PLANT_HEAD", "PRODUCTION_PLANNER"),
+        slot="demand", allowed_roles=("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_PLANNER"),
         rel_dest="Demand.xlsx",
     ),
     DatasetSpec(
         id="price", code="U6", title="Sales Price List", file_name="Price.xlsx",
         category="MONTHLY", frequency_label="Monthly once (Editable)", editable_monthly_note=True,
         description="Unit sales price (INR) per product used for executive value calculations.",
-        slot="price", allowed_roles=("DATA_ADMIN", "OPERATION_HEAD", "PLANT_HEAD", "PRODUCTION_PLANNER"),
+        slot="price", allowed_roles=("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_PLANNER"),
         rel_dest="Price.xlsx",
     ),
     DatasetSpec(
         id="exchange", code="U8", title="Exchange Rates", file_name="Exchange Rate.xlsx",
         category="MONTHLY", frequency_label="Monthly once (Editable)", editable_monthly_note=True,
         description="Currency exchange rates to INR (e.g. EUR, USD).",
-        slot="exchange", allowed_roles=("DATA_ADMIN", "OPERATION_HEAD", "PLANT_HEAD", "PRODUCTION_PLANNER"),
+        slot="exchange", allowed_roles=("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_PLANNER"),
         rel_dest="Exchange Rate.xlsx",
     ),
     DatasetSpec(
         id="rmpm", code="U10", title="Critical RMPM Input", file_name="Critical_RMPM_Input.xlsx",
         category="MONTHLY", frequency_label="Monthly once (Editable)", editable_monthly_note=True,
         description="Critical parts, supplier schedules, Hyundai stock & Solean stock monitoring sheets.",
-        slot="rmpm", allowed_roles=("DATA_ADMIN", "OPERATION_HEAD", "PLANT_HEAD", "PRODUCTION_PLANNER"),
+        slot="rmpm", allowed_roles=("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_PLANNER"),
         rel_dest="Critical_RMPM_Input.xlsx", is_multi_sheet=True,
         sheets=("Daily_Plan", "Additional_Critical_Parts", "Hyundai_Stock", "Solean_Stock"),
     ),
@@ -96,65 +96,70 @@ DATASET_SPECS: Tuple[DatasetSpec, ...] = (
         id="manpower_req", code="U11", title="Manpower Requirement", file_name="Manpower Requirement.xlsx",
         category="MONTHLY", frequency_label="Monthly once (Editable)", editable_monthly_note=True,
         description="Monthly required headcount per Mini Factory.",
-        slot="manpower_req", allowed_roles=("DATA_ADMIN", "OPERATION_HEAD", "PLANT_HEAD"),
+        slot="manpower_req", allowed_roles=("DATA_ADMIN", "PLANT_HEAD"),
         rel_dest="Manpower Data/Manpower Requirement.xlsx",
     ),
     DatasetSpec(
         id="prod_plan", code="U7", title="Daily Production Plan", file_name="Production Plan.xlsx",
         category="DAILY", frequency_label="Daily",
         description="Daily shift-wise production plan (Shift A, B, C) linked to Part Master.",
-        slot="prod_plan", allowed_roles=("DATA_ADMIN", "OPERATION_HEAD", "PLANT_HEAD", "PRODUCTION_PLANNER"),
+        slot="prod_plan", allowed_roles=("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_PLANNER"),
         rel_dest="Production Plan.xlsx",
     ),
     DatasetSpec(
         id="mb51", code="U5", title="MB51 Actual Production", file_name="Mb51.xlsx",
         category="DAILY", frequency_label="Daily",
         description="SAP MB51 daily production bookings (Movement 101 Receipt / 102 Reversal).",
-        slot="mb51", allowed_roles=("DATA_ADMIN", "OPERATION_HEAD", "PLANT_HEAD"),
+        slot="mb51", allowed_roles=("DATA_ADMIN", "PLANT_HEAD"),
         rel_dest="Mb51.xlsx",
     ),
     DatasetSpec(
         id="mb52", code="U9", title="MB52 Plant Stock", file_name="MB52.xlsx",
         category="DAILY", frequency_label="Daily",
         description="SAP MB52 material stock snapshot (Unrestricted, Quality Insp., Blocked).",
-        slot="mb52", allowed_roles=("DATA_ADMIN", "OPERATION_HEAD", "PLANT_HEAD"),
+        slot="mb52", allowed_roles=("DATA_ADMIN", "PLANT_HEAD"),
         rel_dest="MB52.xlsx",
     ),
     DatasetSpec(
         id="mp_mf1", code="U13", title="MF1 Attendance", file_name="Manpower Data/MF1/*",
         category="DAILY", frequency_label="Daily",
         description="Daily attendance register for Mini Factory 1 (Shift 1/2/3, A = Absent, WO = Weekly Off, L = Leave).",
-        slot="manpower_mf1", allowed_roles=("DATA_ADMIN", "OPERATION_HEAD", "PLANT_HEAD", "PRODUCTION_COORDINATOR"),
+        slot="manpower_mf1", allowed_roles=("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_COORDINATOR"),
         mf_scope="MF1", rel_dest="Manpower Data/MF1", is_folder=True,
     ),
     DatasetSpec(
         id="mp_mf2", code="U14", title="MF2 Attendance", file_name="Manpower Data/MF2/*",
         category="DAILY", frequency_label="Daily",
         description="Daily attendance register for Mini Factory 2 (Shift 1/2/3, A = Absent, WO = Weekly Off, L = Leave).",
-        slot="manpower_mf2", allowed_roles=("DATA_ADMIN", "OPERATION_HEAD", "PLANT_HEAD", "PRODUCTION_COORDINATOR"),
+        slot="manpower_mf2", allowed_roles=("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_COORDINATOR"),
         mf_scope="MF2", rel_dest="Manpower Data/MF2", is_folder=True,
     ),
     DatasetSpec(
         id="mp_mf3", code="U15", title="MF3 Attendance", file_name="Manpower Data/MF3/*",
         category="DAILY", frequency_label="Daily",
         description="Daily attendance register for Mini Factory 3 (Shift 1/2/3, A = Absent, WO = Weekly Off, L = Leave).",
-        slot="manpower_mf3", allowed_roles=("DATA_ADMIN", "OPERATION_HEAD", "PLANT_HEAD", "PRODUCTION_COORDINATOR"),
+        slot="manpower_mf3", allowed_roles=("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_COORDINATOR"),
         mf_scope="MF3", rel_dest="Manpower Data/MF3", is_folder=True,
     ),
     DatasetSpec(
         id="mp_mc", code="U16", title="Machining Attendance", file_name="Manpower Data/Machining/*",
         category="DAILY", frequency_label="Daily",
         description="Daily attendance register for Machining unit (Shift 1/2/3, A = Absent, WO = Weekly Off, L = Leave).",
-        slot="manpower_machining", allowed_roles=("DATA_ADMIN", "OPERATION_HEAD", "PLANT_HEAD", "PRODUCTION_COORDINATOR"),
+        slot="manpower_machining", allowed_roles=("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_COORDINATOR"),
         mf_scope="Machining", rel_dest="Manpower Data/Machining", is_folder=True,
     ),
 )
 
 DATASET_BY_ID: Dict[str, DatasetSpec] = {s.id: s for s in DATASET_SPECS}
+SLOT_TO_DATASET_ID: Dict[str, str] = {s.slot: s.id for s in DATASET_SPECS}
 
 
 def get_dataset_spec(dataset_id: str) -> Optional[DatasetSpec]:
     return DATASET_BY_ID.get(str(dataset_id or "").strip())
+
+
+def get_dataset_id_for_slot(slot: str) -> Optional[str]:
+    return SLOT_TO_DATASET_ID.get(str(slot or "").strip())
 
 
 def _clean_s(v: Any) -> str:
@@ -251,6 +256,13 @@ def _find_unit_attendance_in_bundle(
     return None, default_name
 
 
+def _is_unrestricted_superuser(user_obj: Any, safe_user: Optional[Dict[str, Any]]) -> bool:
+    if user_obj is None or not getattr(user_obj, "is_superuser", False):
+        return False
+    role = str((safe_user or {}).get("role") or "").upper()
+    return role in ("", "DATA_ADMIN", "EXECUTIVE_VIEWER")
+
+
 def can_actor_edit_dataset(
     user_obj: Any,
     safe_user: Optional[Dict[str, Any]],
@@ -258,30 +270,45 @@ def can_actor_edit_dataset(
     *,
     is_open_mode: bool = False,
 ) -> bool:
+    """Enforce RBAC Documentation §5 (15 Controlled Datasets) + monolith per-slot upload perms."""
     spec = get_dataset_spec(dataset_id)
     if not spec:
         return False
     if is_open_mode and user_obj is None:
         return True
-    if user_obj is not None and getattr(user_obj, "is_superuser", False):
+    if _is_unrestricted_superuser(user_obj, safe_user):
         return True
-    # Check Django per-slot upload permission first
+
+    role = str((safe_user or {}).get("role") or "").upper()
+    # Data Admin and Plant Head have full access to all 15 datasets
+    if role in ("DATA_ADMIN", "PLANT_HEAD"):
+        return True
+
+    # Strictly blocked plant roles per RBAC PDF §5
+    if role in ("OPERATION_HEAD", "MF_MANAGER", "SHIFT_SUPERVISOR", "TEAM_LEADER"):
+        return False
+
     slot_spec = SLOT_MAP.get(spec.slot)
+
+    # Production Planner: strictly U1-U4, U6-U8, U10 (NO MB51, MB52, Manpower Req, Attendance)
+    if role == "PRODUCTION_PLANNER":
+        return role in spec.allowed_roles
+
+    # Production Coordinator: own MF attendance (U13-U16) + any direct monolith Django perm grant
+    if role == "PRODUCTION_COORDINATOR":
+        if spec.mf_scope and mf_matches(str((safe_user or {}).get("assigned_mf") or "ALL"), spec.mf_scope):
+            return True
+        if user_obj is not None and slot_spec and user_obj.has_perm(f"executive_mis.{slot_spec.perm_codename}"):
+            return True
+        return False
+
+    # Monolith functional groups (inferred as EXECUTIVE_VIEWER) rely on explicit Django upload_* perms
     if user_obj is not None and slot_spec:
         if user_obj.has_perm("executive_mis.upload_all_mis_files") or user_obj.has_perm(
             f"executive_mis.{slot_spec.perm_codename}"
         ):
             return True
-    if not safe_user:
-        return False
-    role = str(safe_user.get("role") or "").upper()
-    if role in ("DATA_ADMIN", "OPERATION_HEAD", "PLANT_HEAD"):
-        return True
-    if role not in spec.allowed_roles:
-        return False
-    if spec.mf_scope and role == "PRODUCTION_COORDINATOR":
-        return mf_matches(str(safe_user.get("assigned_mf") or "ALL"), spec.mf_scope)
-    return True
+    return False
 
 
 def can_actor_bulk_upload(
@@ -290,15 +317,17 @@ def can_actor_bulk_upload(
     *,
     is_open_mode: bool = False,
 ) -> bool:
+    """RBAC PDF §5: Bulk upload is strictly restricted to Data Admin and Plant Head."""
     if is_open_mode and user_obj is None:
         return True
-    if user_obj is not None and (
-        getattr(user_obj, "is_superuser", False)
-        or user_obj.has_perm("executive_mis.upload_all_mis_files")
-    ):
+    if _is_unrestricted_superuser(user_obj, safe_user):
         return True
     role = str((safe_user or {}).get("role") or "").upper()
-    return role in ("DATA_ADMIN", "OPERATION_HEAD", "PLANT_HEAD")
+    if role in ("DATA_ADMIN", "PLANT_HEAD"):
+        return True
+    if role == "EXECUTIVE_VIEWER" and user_obj is not None and user_obj.has_perm("executive_mis.upload_all_mis_files"):
+        return True
+    return False
 
 
 def read_dataset_from_bundle(
@@ -355,7 +384,11 @@ def read_dataset_from_bundle(
             {"key": "Is_Working", "label": "Working (1/0)", "type": "select", "options": ["1", "0"], "required": True},
             {"key": "Week no", "label": "Week No", "type": "select", "options": ["WK01", "WK02", "WK03", "WK04", "WK05", "WK06"], "required": True},
         ]
-        _, _, aoa = _get_wb_sheet(bundle.singletons.get("calendar"))
+        wb_cal = bundle.singletons.get("calendar")
+        cal_sheet = None
+        if wb_cal:
+            cal_sheet = next((sn for sn in (wb_cal.get("SheetNames") or []) if not is_tz_sheet_name(sn)), None)
+        _, _, aoa = _get_wb_sheet(wb_cal, cal_sheet)
         for r in aoa[1:]:
             d = _normalize_date_iso(r[0] if len(r) > 0 else "")
             if not d:

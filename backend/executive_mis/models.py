@@ -279,6 +279,67 @@ class Deviation4M(models.Model):
         }
 
 
+class TodayEscalation(models.Model):
+    """Daily morning-meeting production plan escalations (partitioned by period_ym)."""
+
+    period_ym = models.CharField(max_length=7, db_index=True)
+    esc_id = models.CharField(max_length=128)
+    plan_date = models.CharField(max_length=16, db_index=True)
+    level = models.CharField(max_length=16, default="PART")
+    mini_factory = models.CharField(max_length=64, db_index=True)
+    product_number = models.CharField(max_length=128, blank=True, default="ALL")
+    product_name = models.CharField(max_length=255, blank=True, default="")
+    risk_category = models.CharField(max_length=64, default="Material")
+    priority = models.CharField(max_length=32, default="High", db_index=True)
+    issue_bottleneck = models.TextField(blank=True, default="")
+    management_intervention = models.TextField(blank=True, default="")
+    escalated_to = models.CharField(max_length=255, blank=True, default="")
+    action_owner = models.CharField(max_length=255, blank=True, default="")
+    target_time = models.CharField(max_length=64, blank=True, default="")
+    status = models.CharField(max_length=32, default="Escalated", db_index=True)
+    updated_at_display = models.CharField(max_length=32, blank=True, default="")
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="mis_today_escalations_updated",
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-updated_at_display", "-id"]
+        verbose_name = "Today Production Plan Escalation"
+        verbose_name_plural = "Today Production Plan Escalations"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["period_ym", "esc_id"], name="uniq_mis_today_esc_period_id"
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"[{self.period_ym}] {self.esc_id} ({self.plan_date} / {self.mini_factory})"
+
+    def to_frontend_dict(self) -> Dict[str, Any]:
+        return {
+            "Esc_ID": self.esc_id,
+            "Plan_Date": self.plan_date,
+            "Level": self.level or "PART",
+            "Mini Factory": self.mini_factory,
+            "Product Number": self.product_number or "ALL",
+            "Product Name": self.product_name or "",
+            "Risk Category": self.risk_category or "Material",
+            "Priority": self.priority or "High",
+            "Issue / Bottleneck": self.issue_bottleneck or "",
+            "Management Intervention": self.management_intervention or "",
+            "Escalated To": self.escalated_to or "",
+            "Action Owner": self.action_owner or "",
+            "Target Time": self.target_time or "",
+            "Status": self.status or "Escalated",
+            "Updated At": self.updated_at_display or "",
+        }
+
+
 class DashboardCallout(models.Model):
     period_ym = models.CharField(max_length=7, db_index=True)
     callout_id = models.CharField(max_length=128)

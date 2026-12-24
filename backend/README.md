@@ -55,7 +55,7 @@ Copy `backend/.env.example` to `backend/.env` and customize:
 | `MIS_ALLOW_ANONYMOUS_READ` | `True` | Allow anonymous GETs even when `MIS_ENFORCE_AUTH=True` |
 | `MIS_REQUIRE_CSRF` | `False` | Set `True` only if the SPA sends `X-CSRFToken` |
 | `MIS_PASSWORD_REQUIRED_AUTH` | `False` | Force password login even in standalone mode |
-| `ADMIN_PASSCODE` | *(empty)* | Optional passcode allowing `admin`/`ophead` superuser Operation Head login |
+| `ADMIN_PASSCODE` | *(empty)* | Optional passcode allowing `admin`/`data_admin`/`ophead` superuser Data Admin login |
 | `MIS_DEFAULT_PERIOD_YM` | *(empty)* | Optional `YYYY-MM`; defaults to current plant month |
 | `MIS_DEFAULT_REF_DATE` | *(empty)* | Optional fallback ref date; leave empty so no dummy dates are used |
 | `MIS_INITIAL_INPUT_DIR` | `../Input` | Default directory for `manage.py import_input_folder` |
@@ -77,7 +77,7 @@ cp .env.example .env
 .venv/bin/python manage.py migrate
 .venv/bin/python manage.py setup_mis_roles
 
-# 4. Create the idempotent full-access demo user (demo / demo1234 -> Operation Head)
+# 4. Create the idempotent full-access demo user (demo / demo1234 -> Data Admin)
 .venv/bin/python manage.py create_mis_demo_user
 
 # 5. (Optional) Import existing local Input/ folder (supports Input/Periods/YYYY-MM/ and legacy executive_mis.db)
@@ -121,9 +121,19 @@ Run `python manage.py setup_mis_roles` (idempotent; supports `--prefix`; never d
 ### Action Permissions
 - `executive_mis.view_mis_dashboard`, `manage_mis_periods`, `manage_4m_deviations`, `manage_callouts`, `manage_manpower_actions`, `run_crm_rollover`
 
+### Plant Roles & RBAC Enforcement (8 Roles, Actions A1–A10, 15 Datasets + Bulk)
+- **`DATA_ADMIN`**: Full system & user administration (`A1–A10`, all 15 datasets, bulk upload, missing price).
+- **`PLANT_HEAD`**: Plant-wide write across operations (`A1–A9`, all 15 datasets, bulk upload, missing price; **no** Users & Roles `A10`).
+- **`OPERATION_HEAD`**: Plant-wide **read-only oversight** (missing price stripped; no write/upload/workflow actions).
+- **`PRODUCTION_PLANNER`**: Plant-wide read + `A1`, `A2`, `A3` + 8 planning datasets (`U1–U4`, `U6–U8`, `U10`; **no** `MB51`, `MB52`, `Manpower Requirement`, Attendance, or Bulk Upload; workflow audit & missing price stripped).
+- **`MF_MANAGER`**: Assigned Mini Factory only; `A4`, `A5`, `A6`, `A9`, Today Escalations (own MF); **no** Data Hub uploads, workflow approvals, callouts, or planner edits.
+- **`PRODUCTION_COORDINATOR`**: Assigned Mini Factory only; `A4`, `A5`, `A6`, `A9`, Today Escalations (own MF), and own MF Attendance upload (`U13–U16`).
+- **`SHIFT_SUPERVISOR`**: Plant-wide MFs scoped to login Shift (`A`/`B`/`C`) on shift actuals, 4M issues, and audit logs; `A4` (own shift), `A5`, Today Escalations save; **no** delete, workflow approval, RMPM, CRM, or uploads.
+- **`TEAM_LEADER`**: Assigned MF and login Shift only; `A4` (same-day + status lock) and `A5` only.
+
 ### Groups Created
 - **Functional / Legacy**: `MIS_Admin`, `MIS_Executive_Viewer`, `MIS_PPC_Planner`, `MIS_SAP_Inventory_Uploader`, `MIS_SCM_RMPM_Uploader`, `MIS_Finance_Uploader`, `MIS_HR_Manpower_Admin`, `MIS_MF1_Supervisor`, `MIS_MF2_Supervisor`, `MIS_MF3_Supervisor`, `MIS_Machining_Supervisor`
-- **Plant Roles**: `MIS_Data_Admin`, `MIS_Operation_Head`, `MIS_Plant_Head`, `MIS_Production_Planner`, `MIS_Production_Coordinator`, `MIS_MF_Manager`, `MIS_Shift_Supervisor`, `MIS_Team_Leader`
+- **Plant Roles**: `MIS_Data_Admin`, `MIS_Plant_Head`, `MIS_Operation_Head`, `MIS_Production_Planner`, `MIS_Production_Coordinator`, `MIS_MF_Manager`, `MIS_Shift_Supervisor`, `MIS_Team_Leader`
 
 Users can hold multiple groups or individual `upload_*` permissions directly in Django Admin. For MF-scoped roles (`TEAM_LEADER`, `PRODUCTION_COORDINATOR`, `MF_MANAGER`), assign `MisUserScope.assigned_mf` (`MF1`, `MF2`, `MF3`, `Machining`) in Django Admin.
 
