@@ -227,6 +227,13 @@ class Deviation4M(models.Model):
     plant_head_remark = models.TextField(blank=True, default="")
     op_head_by = models.CharField(max_length=128, blank=True, default="")
     op_head_remark = models.TextField(blank=True, default="")
+    # v43 Split Deviation & To Do Lock fields
+    deviation_type = models.CharField(max_length=16, default="MF_4M", db_index=True)
+    department = models.CharField(max_length=64, blank=True, default="", db_index=True)
+    mf_manager_locked = models.BooleanField(default=False, db_index=True)
+    mf_manager_action_at = models.CharField(max_length=32, blank=True, default="")
+    supervisor_ack_at = models.CharField(max_length=32, blank=True, default="")
+    supervisor_ack_by = models.CharField(max_length=128, blank=True, default="")
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
@@ -276,6 +283,12 @@ class Deviation4M(models.Model):
             "Plant_Head_Remark": self.plant_head_remark or "",
             "Op_Head_By": self.op_head_by or "",
             "Op_Head_Remark": self.op_head_remark or "",
+            "Deviation_Type": self.deviation_type or "MF_4M",
+            "Department": self.department or "",
+            "MF_Manager_Locked": "1" if self.mf_manager_locked else "0",
+            "MF_Manager_Action_At": self.mf_manager_action_at or "",
+            "Supervisor_Ack_At": self.supervisor_ack_at or "",
+            "Supervisor_Ack_By": self.supervisor_ack_by or self.supervisor_by or "",
         }
 
 
@@ -672,3 +685,403 @@ class WorkflowAuditLog(models.Model):
             "remark": self.remark,
             "created_at": self.created_at_iso or _iso_or_empty(self.created_at),
         }
+
+
+class PartPriceOverride(models.Model):
+    """Inline unit price overrides (INR) merged over Price.xlsx per period."""
+
+    period_ym = models.CharField(max_length=7, db_index=True)
+    part_no = models.CharField(max_length=128)
+    product_name = models.CharField(max_length=255, blank=True, default="")
+    unit_price = models.FloatField()
+    updated_by_name = models.CharField(max_length=150, blank=True, default="")
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="mis_price_overrides",
+    )
+    updated_at_iso = models.CharField(max_length=64, blank=True, default="")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["part_no"]
+        verbose_name = "Part Price Override"
+        verbose_name_plural = "Part Price Overrides"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["period_ym", "part_no"], name="uniq_mis_price_override_period_part"
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"[{self.period_ym}] {self.part_no} = {self.unit_price}"
+
+
+class InventoryEscalation(models.Model):
+    """Proactive Inventory Control Tower shortage escalation register (partitioned by period_ym)."""
+
+    period_ym = models.CharField(max_length=7, db_index=True)
+    esc_id = models.CharField(max_length=128)
+    rm_part = models.CharField(max_length=128, db_index=True)
+    description = models.CharField(max_length=255, blank=True, default="")
+    supplier = models.CharField(max_length=255, blank=True, default="")
+    mini_factory = models.CharField(max_length=64, blank=True, default="", db_index=True)
+    planner = models.CharField(max_length=128, blank=True, default="")
+    reason_category = models.CharField(max_length=64, default="Material Shortage")
+    severity = models.CharField(max_length=32, default="Critical", db_index=True)
+    eta_date = models.CharField(max_length=32, blank=True, default="")
+    committed_qty = models.CharField(max_length=64, blank=True, default="")
+    action_plan = models.TextField(blank=True, default="")
+    support_needed = models.CharField(max_length=128, blank=True, default="Regional Management")
+    action_owner = models.CharField(max_length=128, blank=True, default="")
+    status = models.CharField(max_length=32, default="Open", db_index=True)
+    updated_at_display = models.CharField(max_length=32, blank=True, default="")
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="mis_inv_escalations",
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-updated_at_display", "-id"]
+        verbose_name = "Inventory Escalation"
+        verbose_name_plural = "Inventory Escalations"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["period_ym", "esc_id"], name="uniq_mis_inv_esc_period_id"
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"[{self.period_ym}] {self.esc_id} ({self.rm_part})"
+
+    def to_frontend_dict(self) -> Dict[str, Any]:
+        return {
+            "Esc_ID": self.esc_id,
+            "RM_Part": self.rm_part,
+            "Description": self.description,
+            "Supplier": self.supplier,
+            "Mini_Factory": self.mini_factory,
+            "Planner": self.planner,
+            "Reason_Category": self.reason_category or "Material Shortage",
+            "Severity": self.severity or "Critical",
+            "ETA_Date": self.eta_date,
+            "Committed_Qty": self.committed_qty,
+            "Action_Plan": self.action_plan,
+            "Support_Needed": self.support_needed or "Regional Management",
+            "Action_Owner": self.action_owner,
+            "Status": self.status or "Open",
+            "Updated_At": self.updated_at_display,
+        }
+
+
+class PlanRevisionMetadata(models.Model):
+    """Tracks revision counter & timestamp for Production Plan FF/LOG/001 printouts."""
+
+    period_ym = models.CharField(max_length=7, unique=True, db_index=True)
+    revision_no = models.IntegerField(default=0)
+    last_revised_at = models.CharField(max_length=64, blank=True, default="")
+    last_revised_by = models.CharField(max_length=150, blank=True, default="")
+    last_revised_role = models.CharField(max_length=64, blank=True, default="")
+    last_revised_source = models.CharField(max_length=64, blank=True, default="")
+    last_change_summary = models.CharField(max_length=500, blank=True, default="")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Plan Revision Metadata"
+        verbose_name_plural = "Plan Revision Metadata"
+
+    def __str__(self) -> str:
+        return f"[{self.period_ym}] Rev #{self.revision_no}"
+
+    def to_frontend_dict(self) -> Dict[str, Any]:
+        return {
+            "revision_no": int(self.revision_no or 0),
+            "last_revised_at": self.last_revised_at or "",
+            "last_revised_by": self.last_revised_by or "",
+            "last_revised_role": self.last_revised_role or "",
+            "last_revised_source": self.last_revised_source or "",
+            "last_change_summary": self.last_change_summary or "",
+            "derived_from": "DB_META" if self.last_revised_at else "NONE",
+        }
+
+
+class BiometricLineManagerMap(models.Model):
+    """Global Line Manager -> Mini Factory mapping for Biometric DIRECT attendance."""
+
+    line_manager_key = models.CharField(max_length=255, unique=True)
+    line_manager_name = models.CharField(max_length=255)
+    mapped_mf = models.CharField(max_length=32, db_index=True)
+    updated_by_name = models.CharField(max_length=150, blank=True, default="")
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="mis_line_manager_maps",
+    )
+    updated_at_iso = models.CharField(max_length=64, blank=True, default="")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["line_manager_name"]
+        verbose_name = "Biometric Line Manager Map"
+        verbose_name_plural = "Biometric Line Manager Maps"
+
+    def __str__(self) -> str:
+        return f"{self.line_manager_name} -> {self.mapped_mf}"
+
+    def to_frontend_dict(self) -> Dict[str, Any]:
+        return {
+            "line_manager_key": self.line_manager_key,
+            "line_manager_name": self.line_manager_name,
+            "mapped_mf": self.mapped_mf,
+            "updated_by": self.updated_by_name,
+            "updated_at": self.updated_at_iso or _iso_or_empty(self.updated_at),
+        }
+
+
+class BiometricAttendanceRecord(models.Model):
+    """Normalized Biometric Manpower v2 daily punching row (Direct & CLMS Contract)."""
+
+    period_ym = models.CharField(max_length=7, db_index=True)
+    record_key = models.CharField(max_length=255)
+    source_type = models.CharField(max_length=16, db_index=True)  # DIRECT | CONTRACT
+    emp_no = models.CharField(max_length=64, db_index=True)
+    name = models.CharField(max_length=255, blank=True, default="")
+    attendance_date = models.CharField(max_length=16, db_index=True)
+    mapped_mf = models.CharField(max_length=32, blank=True, default="", db_index=True)
+    line_manager = models.CharField(max_length=255, blank=True, default="", db_index=True)
+    cost_centre = models.CharField(max_length=128, blank=True, default="")
+    is_blue_collar = models.BooleanField(default=False, db_index=True)
+    exclusion_reason = models.CharField(max_length=255, blank=True, default="")
+    attendance_status = models.CharField(max_length=24, default="ABSENT", db_index=True)
+    primary_shift = models.CharField(max_length=8, default="NONE")
+    is_12h_shift = models.BooleanField(default=False)
+    shift_equivalent = models.FloatField(default=0.0)
+    eq_shift_a = models.FloatField(default=0.0)
+    eq_shift_b = models.FloatField(default=0.0)
+    eq_shift_c = models.FloatField(default=0.0)
+    raw_fields = models.JSONField(default=dict)
+    updated_at_iso = models.CharField(max_length=64, blank=True, default="")
+
+    class Meta:
+        ordering = ["attendance_date", "mapped_mf", "name"]
+        verbose_name = "Biometric Attendance Record"
+        verbose_name_plural = "Biometric Attendance Records"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["period_ym", "record_key"], name="uniq_mis_bio_att_period_key"
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["period_ym", "attendance_date"], name="idx_mis_bio_p_date"),
+            models.Index(fields=["period_ym", "mapped_mf"], name="idx_mis_bio_p_mf"),
+            models.Index(fields=["period_ym", "source_type"], name="idx_mis_bio_p_src"),
+            models.Index(fields=["period_ym", "is_blue_collar"], name="idx_mis_bio_p_bc"),
+        ]
+
+    def __str__(self) -> str:
+        return f"[{self.period_ym}] {self.record_key} ({self.mapped_mf or 'Unmapped'})"
+
+    def to_frontend_dict(self) -> Dict[str, Any]:
+        rf = self.raw_fields if isinstance(self.raw_fields, dict) else {}
+        return {
+            "record_key": self.record_key,
+            "source_type": self.source_type,
+            "emp_no": self.emp_no,
+            "name": self.name,
+            "attendance_date": self.attendance_date,
+            "joined_on": rf.get("joined_on", ""),
+            "last_working_day": rf.get("last_working_day", ""),
+            "category": rf.get("category", ""),
+            "location": rf.get("location", ""),
+            "location_code": rf.get("location_code", ""),
+            "location_description": rf.get("location_description", ""),
+            "contractor_code": rf.get("contractor_code", ""),
+            "contractor_name": rf.get("contractor_name", ""),
+            "contract_type": rf.get("contract_type", ""),
+            "contract_ref_no": rf.get("contract_ref_no", ""),
+            "skill_type": rf.get("skill_type", ""),
+            "skill_level": rf.get("skill_level", ""),
+            "core_non_core": rf.get("core_non_core", ""),
+            "mfg_operation": rf.get("mfg_operation", ""),
+            "division": rf.get("division", ""),
+            "work_station": rf.get("work_station", ""),
+            "cost_code": rf.get("cost_code", ""),
+            "cost_centre": self.cost_centre,
+            "mapped_mf": self.mapped_mf,
+            "business_area": rf.get("business_area", ""),
+            "grade": rf.get("grade", ""),
+            "designation": rf.get("designation", ""),
+            "line_manager": self.line_manager,
+            "department": rf.get("department", ""),
+            "sub_category_code": rf.get("sub_category_code", ""),
+            "daily_report": rf.get("daily_report", ""),
+            "monthly_report": rf.get("monthly_report", ""),
+            "linewise_report": rf.get("linewise_report", ""),
+            "userdefined_10": rf.get("userdefined_10", ""),
+            "nature_of_work": rf.get("nature_of_work", ""),
+            "shift_code": rf.get("shift_code", ""),
+            "shift_name": rf.get("shift_name", ""),
+            "in_time": rf.get("in_time", ""),
+            "out_time": rf.get("out_time", ""),
+            "meal_in": rf.get("meal_in", ""),
+            "meal_out": rf.get("meal_out", ""),
+            "break_mins": int(rf.get("break_mins", 0) or 0),
+            "net_mins": int(rf.get("net_mins", 0) or 0),
+            "late_in_mins": int(rf.get("late_in_mins", 0) or 0),
+            "early_out_mins": int(rf.get("early_out_mins", 0) or 0),
+            "meal_late_in_mins": int(rf.get("meal_late_in_mins", 0) or 0),
+            "meal_early_out_mins": int(rf.get("meal_early_out_mins", 0) or 0),
+            "overtime_mins": int(rf.get("overtime_mins", 0) or 0),
+            "short_mins": int(rf.get("short_mins", 0) or 0),
+            "comp_off": rf.get("comp_off", ""),
+            "lv_day": rf.get("lv_day", ""),
+            "od_day": rf.get("od_day", ""),
+            "is_regularized": rf.get("is_regularized", ""),
+            "punch_source": rf.get("punch_source", ""),
+            "remark": rf.get("remark", ""),
+            "is_blue_collar": 1 if self.is_blue_collar else 0,
+            "exclusion_reason": self.exclusion_reason,
+            "attendance_status": self.attendance_status,
+            "primary_shift": self.primary_shift,
+            "is_12h_shift": 1 if self.is_12h_shift else 0,
+            "shift_equivalent": float(self.shift_equivalent or 0.0),
+            "eq_shift_a": float(self.eq_shift_a or 0.0),
+            "eq_shift_b": float(self.eq_shift_b or 0.0),
+            "eq_shift_c": float(self.eq_shift_c or 0.0),
+        }
+
+
+class BiometricUploadBatch(models.Model):
+    """Audit log of Biometric Direct & Contract upload batches per period."""
+
+    period_ym = models.CharField(max_length=7, db_index=True)
+    source_type = models.CharField(max_length=16, db_index=True)
+    filename = models.CharField(max_length=255)
+    uploaded_by_name = models.CharField(max_length=150, blank=True, default="")
+    uploaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="mis_bio_batches",
+    )
+    uploaded_at_iso = models.CharField(max_length=64, blank=True, default="")
+    total_rows = models.IntegerField(default=0)
+    parsed_rows = models.IntegerField(default=0)
+    blue_collar_count = models.IntegerField(default=0)
+    excluded_count = models.IntegerField(default=0)
+    unmapped_cost_centres = models.JSONField(default=list)
+    unmapped_line_managers = models.JSONField(default=list)
+    exclusion_summary = models.JSONField(default=list)
+    min_date = models.CharField(max_length=16, blank=True, default="")
+    max_date = models.CharField(max_length=16, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-id"]
+        verbose_name = "Biometric Upload Batch"
+        verbose_name_plural = "Biometric Upload Batches"
+
+    def __str__(self) -> str:
+        return f"[{self.period_ym}] #{self.pk} {self.source_type} ({self.filename})"
+
+    def to_frontend_dict(self) -> Dict[str, Any]:
+        return {
+            "batch_id": self.pk,
+            "source_type": self.source_type,
+            "filename": self.filename,
+            "uploaded_by": self.uploaded_by_name,
+            "uploaded_at": self.uploaded_at_iso or _iso_or_empty(self.created_at),
+            "total_rows": int(self.total_rows or 0),
+            "parsed_rows": int(self.parsed_rows or 0),
+            "blue_collar_count": int(self.blue_collar_count or 0),
+            "excluded_count": int(self.excluded_count or 0),
+            "unmapped_cost_centres": list(self.unmapped_cost_centres or []),
+            "unmapped_line_managers": list(self.unmapped_line_managers or []),
+            "exclusion_summary": list(self.exclusion_summary or []),
+            "min_date": self.min_date,
+            "max_date": self.max_date,
+        }
+
+
+class BiometricFollowupAction(models.Model):
+    """Chronic absenteeism follow-up notes for Biometric Manpower v2."""
+
+    period_ym = models.CharField(max_length=7, db_index=True)
+    emp_key = models.CharField(max_length=128)
+    source_type = models.CharField(max_length=16, default="DIRECT")
+    emp_no = models.CharField(max_length=64, blank=True, default="")
+    mapped_mf = models.CharField(max_length=32, blank=True, default="", db_index=True)
+    hr_status = models.CharField(max_length=64, blank=True, default="Open")
+    owner = models.CharField(max_length=128, blank=True, default="")
+    supervisor_action = models.TextField(blank=True, default="")
+    target_date = models.CharField(max_length=32, blank=True, default="")
+    updated_by_name = models.CharField(max_length=150, blank=True, default="")
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="mis_bio_followups",
+    )
+    updated_at_iso = models.CharField(max_length=64, blank=True, default="")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["mapped_mf", "emp_no"]
+        verbose_name = "Biometric Follow-up Action"
+        verbose_name_plural = "Biometric Follow-up Actions"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["period_ym", "emp_key"], name="uniq_mis_bio_followup_period_emp"
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"[{self.period_ym}] {self.emp_key} ({self.hr_status})"
+
+    def to_frontend_dict(self) -> Dict[str, Any]:
+        return {
+            "emp_key": self.emp_key,
+            "source_type": self.source_type,
+            "emp_no": self.emp_no,
+            "mapped_mf": self.mapped_mf,
+            "hr_status": self.hr_status or "Open",
+            "owner": self.owner or "",
+            "supervisor_action": self.supervisor_action or "",
+            "target_date": self.target_date or "",
+            "updated_by": self.updated_by_name or "",
+            "updated_at": self.updated_at_iso or _iso_or_empty(self.updated_at),
+        }
+
+
+class ManpowerCalcSnapshot(models.Model):
+    """Persisted Manpower Calculator 3-month headcount snapshot per period."""
+
+    period_ym = models.CharField(max_length=7, unique=True, db_index=True)
+    months_json = models.JSONField(default=list)
+    rows_json = models.JSONField(default=list)
+    updated_by_name = models.CharField(max_length=150, blank=True, default="")
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="mis_mp_calc_snapshots",
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Manpower Calc Snapshot"
+        verbose_name_plural = "Manpower Calc Snapshots"
+
+    def __str__(self) -> str:
+        return f"[{self.period_ym}] Manpower Calc Snapshot"

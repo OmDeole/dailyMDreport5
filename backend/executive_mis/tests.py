@@ -21,14 +21,21 @@ from executive_mis import services
 from executive_mis.constants import get_plant_today_iso
 from executive_mis.excel_io import write_sheets_of_aoa_to_xlsx_bytes
 from executive_mis.models import (
+    BiometricAttendanceRecord,
+    BiometricFollowupAction,
+    BiometricLineManagerMap,
+    BiometricUploadBatch,
     CrmRolloverOutput,
     DailyPlanEntry,
     DashboardCallout,
     DashboardSnapshot,
     Deviation4M,
     InputFileUpload,
+    InventoryEscalation,
     ManpowerAction,
     MisUserScope,
+    PartPriceOverride,
+    PlanRevisionMetadata,
     ReportingPeriod,
     TodayEscalation,
     WorkflowAuditLog,
@@ -1010,29 +1017,44 @@ class DataHubAndImportCommandTests(MisBaseTestCase):
         self.client.force_login(admin)
         self._upload_full_folder(period="2026-12")
 
-        # Data Hub catalog, dataset read, template, and save
+        # Data Hub catalog, dataset read, template, and save (17 datasets in v43)
         r_cat = self.client.get("/api/data-hub/catalog?period=2026-12")
         self.assertEqual(r_cat.status_code, 200)
-        self.assertGreaterEqual(len(r_cat.json()["datasets"]), 10)
+        self.assertEqual(len(r_cat.json()["datasets"]), 17)
 
-        r_ds = self.client.get("/api/data-hub/dataset?period=2026-12&id=exchange")
+        r_ds = self.client.get("/api/data-hub/dataset?period=2026-12&id=price")
         self.assertEqual(r_ds.status_code, 200)
-        self.assertEqual(len(r_ds.json()["dataset"]["rows"]), 2)
+        self.assertTrue(r_ds.json()["canEdit"])
+        self.assertFalse(r_ds.json()["uploadOnly"])
+        self.assertGreaterEqual(len(r_ds.json()["dataset"]["rows"]), 2)
 
         r_save = self.client.post(
             "/api/data-hub/dataset/save",
             data=json.dumps({
                 "period": "2026-12",
-                "id": "exchange",
-                "rows": [{"Currency": "EUR", "Rate_INR": 92.0}, {"Currency": "USD", "Rate_INR": 85.0}, {"Currency": "GBP", "Rate_INR": 106.0}],
+                "id": "price",
+                "rows": [
+                    {"Part #": "70010451", "Product name": "CWA 400 Pump", "Sales price / Unit": 1050.0},
+                    {"Part #": "70030511", "Product name": "EGR Valve", "Sales price / Unit": 550.0},
+                    {"Part #": "70040999", "Product name": "Extra Part", "Sales price / Unit": 300.0},
+                ],
             }),
             content_type="application/json",
         )
         self.assertEqual(r_save.status_code, 200)
         self.assertEqual(r_save.json()["saved_count"], 3)
 
-        r_tpl = self.client.get("/api/data-hub/template?period=2026-12&id=master")
-        self.assertEqual(r_tpl.status_code, 200)
+        # Upload-only dataset (U19 rm_master) rejects inline save with 400
+        r_ro = self.client.post(
+            "/api/data-hub/dataset/save",
+            data=json.dumps({"period": "2026-12", "id": "rm_master", "rows": []}),
+            content_type="application/json",
+        )
+        self.assertEqual(r_ro.status_code, 400)
+
+        for tpl_id in ("master", "demand", "bio_direct", "bio_contract", "rm_master", "bom_master", "mp_routing", "line_policy", "emp_tenure"):
+            r_tpl = self.client.get(f"/api/data-hub/template?period=2026-12&id={tpl_id}")
+            self.assertEqual(r_tpl.status_code, 200, f"Template failed for {tpl_id}")
 
         # Test import_input_folder command with nested Periods + legacy SQLite DB
         with tempfile.TemporaryDirectory() as inp_dir:
@@ -1183,9 +1205,9 @@ class AdditionalContractCoverageTests(MisBaseTestCase):
 
 
 class RbacPdfFullMatrixTests(MisBaseTestCase):
-    """Exhaustively verifies RBAC Documentation PDF §4 (A1-A10) and §5 (15 Datasets + Bulk + Legacy API)."""
+    """Exhaustively verifies v43 10-role RBAC matrix (A1-A10 + 17 Datasets + Bulk + Legacy API)."""
 
-    def _seed_all_8_roles(self):
+    def _seed_all_10_roles(self):
         c = Client()
         r = c.post(
             "/api/auth/bootstrap",
@@ -1208,6 +1230,8 @@ class RbacPdfFullMatrixTests(MisBaseTestCase):
             ("PRODUCTION_COORDINATOR", "pc_mf1", None),
             ("SHIFT_SUPERVISOR", "shift_supervisor", "A"),
             ("TEAM_LEADER", "tl_mf1", "A"),
+            ("HR_TEAM", "hr_team", None),
+            ("PROCUREMENT_TEAM", "procurement_team", None),
         ):
             body = {"username": uname, "password": "rolepassword"}
             if sh:
@@ -1218,9 +1242,10 @@ class RbacPdfFullMatrixTests(MisBaseTestCase):
         return hdrs
 
     def test_a1_through_a10_action_matrix(self):
-        hdrs = self._seed_all_8_roles()
+        hdrs = self._seed_all_10_roles()
         self.client.force_login(User.objects.get(username="data_admin"))
         self._upload_full_folder(period="2026-12")
+        today_iso = get_plant_today_iso()
 
         # A1: Create New Monthly DB -> DA, PH, Planner ONLY
         for rk, h in hdrs.items():
@@ -1244,7 +1269,7 @@ class RbacPdfFullMatrixTests(MisBaseTestCase):
             expected = 200 if rk in ("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_PLANNER") else 403
             self.assertEqual(resp.status_code, expected, f"A2 mismatch for {rk}")
 
-        # A5: Save 4M -> DA, PH, Coord, MFM, SS, TL (NO OP Head / Planner)
+        # A5: Save 4M -> DA, PH, Coord, MFM, SS, TL (NO OP Head / Planner / HR / Procurement)
         for rk, h in hdrs.items():
             resp = Client().post(
                 "/api/save_4m",
@@ -1257,6 +1282,7 @@ class RbacPdfFullMatrixTests(MisBaseTestCase):
                     "Product Number": "70010451",
                     "4M Category": "Man",
                     "Issues": f"Issue by {rk}",
+                    "Report_Date": today_iso,
                 }),
                 content_type="application/json",
                 **h,
@@ -1264,7 +1290,15 @@ class RbacPdfFullMatrixTests(MisBaseTestCase):
             expected = 200 if rk in ("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_COORDINATOR", "MF_MANAGER", "SHIFT_SUPERVISOR", "TEAM_LEADER") else 403
             self.assertEqual(resp.status_code, expected, f"A5 mismatch for {rk}: {resp.content}")
 
-        # A6: Delete 4M -> DA, PH, Coord, MFM ONLY (NO OP Head / Planner / SS / TL)
+        # A6: Delete 4M with v43 lock rules:
+        #   - DATA_ADMIN can always delete
+        #   - PRODUCTION_COORDINATOR can delete unlocked MF1 row within D+1
+        #   - MF_MANAGER can delete an unlocked (PENDING_MF_MANAGER) MF1 row within D+1
+        #   - PLANT_HEAD has canDelete=False in v43 todoRules (canClose=True only) -> 403
+        #   - OP Head / Planner / SS / TL / HR / Procurement -> 403
+        Deviation4M.objects.filter(period_ym="2026-12", entry_id="DEV_MAT_MF_MANAGER").update(
+            workflow_status="PENDING_MF_MANAGER", mf_manager_locked=False
+        )
         for rk, h in hdrs.items():
             resp = Client().post(
                 "/api/delete_4m",
@@ -1272,8 +1306,8 @@ class RbacPdfFullMatrixTests(MisBaseTestCase):
                 content_type="application/json",
                 **h,
             )
-            expected = 200 if rk in ("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_COORDINATOR", "MF_MANAGER") else 403
-            self.assertEqual(resp.status_code, expected, f"A6 mismatch for {rk}")
+            expected = 200 if rk in ("DATA_ADMIN", "PRODUCTION_COORDINATOR", "MF_MANAGER") else 403
+            self.assertEqual(resp.status_code, expected, f"A6 mismatch for {rk}: {resp.content}")
 
         # A8: Add / Delete Callouts -> DA, PH ONLY
         for rk, h in hdrs.items():
@@ -1286,7 +1320,7 @@ class RbacPdfFullMatrixTests(MisBaseTestCase):
             expected = 200 if rk in ("DATA_ADMIN", "PLANT_HEAD") else 403
             self.assertEqual(resp.status_code, expected, f"A8 save mismatch for {rk}")
 
-        # A9: Manpower Actions -> DA, PH, Coord(own MF), MFM(own MF) ONLY
+        # A9: Manpower Actions -> DA, PH, Coord(own MF), MFM(own MF), HR_TEAM ONLY
         for rk, h in hdrs.items():
             resp = Client().post(
                 "/api/save_manpower_action",
@@ -1294,7 +1328,7 @@ class RbacPdfFullMatrixTests(MisBaseTestCase):
                 content_type="application/json",
                 **h,
             )
-            expected = 200 if rk in ("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_COORDINATOR", "MF_MANAGER") else 403
+            expected = 200 if rk in ("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_COORDINATOR", "MF_MANAGER", "HR_TEAM") else 403
             self.assertEqual(resp.status_code, expected, f"A9 MF1 mismatch for {rk}")
 
         # Coord/MFM (MF1) trying to update MF2 manpower action -> 403
@@ -1307,55 +1341,78 @@ class RbacPdfFullMatrixTests(MisBaseTestCase):
             )
             self.assertEqual(r_cross.status_code, 403, f"A9 cross-MF should be 403 for {rk}")
 
-    def test_data_hub_15_datasets_bulk_upload_and_legacy_input_routes(self):
-        hdrs = self._seed_all_8_roles()
+    def test_data_hub_17_datasets_bulk_upload_and_legacy_input_routes(self):
+        hdrs = self._seed_all_10_roles()
         self.client.force_login(User.objects.get(username="data_admin"))
         self._upload_full_folder(period="2026-12")
         fixtures = _build_fixture_workbooks()
 
-        # 1. Data Hub catalog counts & can_bulk_upload per role
+        # 1. Data Hub catalog counts & can_bulk_upload across all 10 roles
         cat_da = Client().get("/api/data-hub/catalog?period=2026-12", **hdrs["DATA_ADMIN"]).json()
-        self.assertEqual(len(cat_da["datasets"]), 15)
+        self.assertEqual(len(cat_da["datasets"]), 17)
         self.assertTrue(cat_da["can_bulk_upload"])
 
         cat_ph = Client().get("/api/data-hub/catalog?period=2026-12", **hdrs["PLANT_HEAD"]).json()
-        self.assertEqual(len(cat_ph["datasets"]), 15)
+        self.assertEqual(len(cat_ph["datasets"]), 17)
         self.assertTrue(cat_ph["can_bulk_upload"])
 
         cat_pl = Client().get("/api/data-hub/catalog?period=2026-12", **hdrs["PRODUCTION_PLANNER"]).json()
         self.assertEqual(
             {d["id"] for d in cat_pl["datasets"]},
-            {"master", "calendar", "crm", "demand", "price", "exchange", "rmpm", "prod_plan"},
+            {
+                "master", "calendar", "crm", "demand", "price", "rmpm", "prod_plan",
+                "rm_master", "bom_master", "open_po_git", "mp_routing", "line_policy", "emp_tenure",
+            },
         )
         self.assertFalse(cat_pl["can_bulk_upload"])
 
-        cat_pc = Client().get("/api/data-hub/catalog?period=2026-12", **hdrs["PRODUCTION_COORDINATOR"]).json()
-        self.assertEqual([d["id"] for d in cat_pc["datasets"]], ["mp_mf1"])
-        self.assertFalse(cat_pc["can_bulk_upload"])
+        cat_hr = Client().get("/api/data-hub/catalog?period=2026-12", **hdrs["HR_TEAM"]).json()
+        self.assertEqual({d["id"] for d in cat_hr["datasets"]}, {"bio_direct", "bio_contract"})
+        self.assertFalse(cat_hr["can_bulk_upload"])
 
-        for rk in ("OPERATION_HEAD", "MF_MANAGER", "SHIFT_SUPERVISOR", "TEAM_LEADER"):
+        cat_proc = Client().get("/api/data-hub/catalog?period=2026-12", **hdrs["PROCUREMENT_TEAM"]).json()
+        self.assertEqual(
+            {d["id"] for d in cat_proc["datasets"]},
+            {"crm", "rmpm", "mb52", "rm_master", "bom_master", "open_po_git"},
+        )
+        self.assertFalse(cat_proc["can_bulk_upload"])
+
+        cat_mfm = Client().get("/api/data-hub/catalog?period=2026-12", **hdrs["MF_MANAGER"]).json()
+        self.assertEqual(
+            {d["id"] for d in cat_mfm["datasets"]},
+            {"mp_routing", "line_policy", "emp_tenure"},
+        )
+        self.assertFalse(cat_mfm["can_bulk_upload"])
+
+        for rk in ("OPERATION_HEAD", "PRODUCTION_COORDINATOR", "SHIFT_SUPERVISOR", "TEAM_LEADER"):
             cat_r = Client().get("/api/data-hub/catalog?period=2026-12", **hdrs[rk]).json()
             self.assertEqual(cat_r["datasets"], [], f"Expected 0 datasets for {rk}")
             self.assertFalse(cat_r["can_bulk_upload"])
 
-        # 2. Planner allowed on demand (200), blocked (403) on mb51, mb52, manpower_req, mp_mf1
+        # 2. Planner allowed on demand (200), blocked (403) on mb51, mb52, bio_direct, bio_contract
         self.assertEqual(Client().get("/api/data-hub/dataset?period=2026-12&id=demand", **hdrs["PRODUCTION_PLANNER"]).status_code, 200)
-        for denied_ds in ("mb51", "mb52", "manpower_req", "mp_mf1"):
+        for denied_ds in ("mb51", "mb52", "bio_direct", "bio_contract"):
             self.assertEqual(
                 Client().get(f"/api/data-hub/dataset?period=2026-12&id={denied_ds}", **hdrs["PRODUCTION_PLANNER"]).status_code,
                 403,
             )
 
-        # 3. Coordinator (MF1) allowed on mp_mf1 (200), blocked (403) on mp_mf2, master, mb51
-        self.assertEqual(Client().get("/api/data-hub/dataset?period=2026-12&id=mp_mf1", **hdrs["PRODUCTION_COORDINATOR"]).status_code, 200)
-        for denied_ds in ("mp_mf2", "master", "mb51"):
+        # 3. HR Team allowed on bio_direct (200), blocked (403) on master, mb51, rm_master
+        self.assertEqual(Client().get("/api/data-hub/dataset?period=2026-12&id=bio_direct", **hdrs["HR_TEAM"]).status_code, 200)
+        for denied_ds in ("master", "mb51", "rm_master", "mp_routing"):
             self.assertEqual(
-                Client().get(f"/api/data-hub/dataset?period=2026-12&id={denied_ds}", **hdrs["PRODUCTION_COORDINATOR"]).status_code,
+                Client().get(f"/api/data-hub/dataset?period=2026-12&id={denied_ds}", **hdrs["HR_TEAM"]).status_code,
                 403,
             )
 
-        # 4. Bulk upload (isBulk=true): allowed for DA/PH, 403 for Planner & Coordinator
-        for rk, expected in (("PLANT_HEAD", 200), ("PRODUCTION_PLANNER", 403), ("PRODUCTION_COORDINATOR", 403)):
+        # 4. Bulk upload (isBulk=true): allowed for DA/PH, 403 for Planner, HR, Procurement, MF Manager
+        for rk, expected in (
+            ("PLANT_HEAD", 200),
+            ("PRODUCTION_PLANNER", 403),
+            ("HR_TEAM", 403),
+            ("PROCUREMENT_TEAM", 403),
+            ("MF_MANAGER", 403),
+        ):
             r_bulk = Client().post(
                 "/api/upload_input_files",
                 data={
@@ -1367,8 +1424,8 @@ class RbacPdfFullMatrixTests(MisBaseTestCase):
             )
             self.assertEqual(r_bulk.status_code, expected, f"isBulk mismatch for {rk}")
 
-        # 5. Legacy /api/input_files & /api/download_input_file: 403 for OH, MFM, SS, TL; per-file check on download
-        for rk in ("OPERATION_HEAD", "MF_MANAGER", "SHIFT_SUPERVISOR", "TEAM_LEADER"):
+        # 5. Legacy /api/input_files & /api/download_input_file: 403 for OH, SS, TL; per-file check on download
+        for rk in ("OPERATION_HEAD", "SHIFT_SUPERVISOR", "TEAM_LEADER"):
             self.assertEqual(Client().get("/api/input_files?period=2026-12", **hdrs[rk]).status_code, 403)
             self.assertEqual(Client().get("/api/download_input_file?period=2026-12&path=Mb51.xlsx", **hdrs[rk]).status_code, 403)
 
@@ -1563,3 +1620,613 @@ class TodayEscalationsAndSapTimezoneTests(MisBaseTestCase):
         self.assertEqual(ev_02["act_shift_a"], 100.0)
         self.assertEqual(ev_02["act_shift_b"], 60.0)
         self.assertEqual(ev_02["act_shift_c"], 0.0)
+
+
+class V43SplitDeviationsTodoAndExportsTests(MisBaseTestCase):
+    """Tests split Report Day / MF 4M deviations, D+1 & MFM locks, To-Do bulk actions, inline prices, 4M xlsx & Plan PDF."""
+
+    def test_split_deviations_d1_and_mfm_locks_todo_bulk_prices_and_exports(self):
+        c = Client()
+        r_boot = c.post(
+            "/api/auth/bootstrap",
+            data=json.dumps({
+                "username": "data_admin",
+                "full_name": "Data Admin",
+                "password": "secretpassword",
+                "seed_plant_roles": True,
+                "directory_password": "rolepassword",
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(r_boot.status_code, 200)
+        da_hdr = {"HTTP_AUTHORIZATION": f"Bearer {r_boot.json()['token']}"}
+
+        def hdr(uname, shift=None):
+            b = {"username": uname, "password": "rolepassword"}
+            if shift:
+                b["shift"] = shift
+            res = Client().post("/api/auth/login", data=json.dumps(b), content_type="application/json")
+            self.assertEqual(res.status_code, 200, res.content)
+            return {"HTTP_AUTHORIZATION": f"Bearer {res.json()['token']}"}
+
+        tl_hdr = hdr("tl_mf1", "A")
+        ss_hdr = hdr("shift_supervisor", "A")
+        pc_hdr = hdr("pc_mf1")
+        mfm_hdr = hdr("mfm_mf1")
+        ph_hdr = hdr("plant_head")
+        pl_hdr = hdr("planner")
+        hr_hdr = hdr("hr_team")
+
+        today_iso = get_plant_today_iso()
+        period_ym = today_iso[:7]
+        old_iso = (date.fromisoformat(today_iso) - timedelta(days=3)).isoformat()
+
+        self.client.force_login(User.objects.get(username="data_admin"))
+        self._upload_full_folder(period=period_ym)
+
+        # 1. Split Report Day deviation + inline TL deviation + MF 4M deviation
+        r_rd_miss = Client().post(
+            "/api/report_day_deviations/save",
+            data=json.dumps({
+                "period": period_ym, "Key": "PART::MF1::70010451", "Mini Factory": "MF1",
+                "Product Number": "70010451", "Issues": "Missing date",
+            }),
+            content_type="application/json",
+            **pc_hdr,
+        )
+        self.assertEqual(r_rd_miss.status_code, 400)
+
+        r_tl_inline = Client().post(
+            "/api/team_leader/save",
+            data=json.dumps({
+                "period": period_ym,
+                "entries": [{
+                    "date": today_iso, "mf": "MF1", "line": "CWA Line 1",
+                    "part": "70010451", "name": "CWA 400 Pump", "shift": "A",
+                    "plan_qty": 200, "actual_qty": 170,
+                    "deviation": {
+                        "entry_id": "RDD_INLINE_1",
+                        "category": "Machine",
+                        "issues": "=SUM(1,2) Spindle sensor trip",
+                        "action_taken": "Replaced proximity sensor",
+                        "department": "Maintenance",
+                        "escalation": "Maintenance Head",
+                    },
+                }],
+            }),
+            content_type="application/json",
+            **tl_hdr,
+        )
+        self.assertEqual(r_tl_inline.status_code, 200, r_tl_inline.content)
+        self.assertEqual(r_tl_inline.json()["saved_4m_count"], 1)
+        dev_row = Deviation4M.objects.get(period_ym=period_ym, entry_id="RDD_INLINE_1")
+        self.assertEqual(dev_row.deviation_type, "REPORT_DAY")
+        self.assertEqual(dev_row.escalation, "Yes")
+        self.assertEqual(dev_row.department, "Maintenance")
+
+        # MF 4M systemic deviation
+        r_mf4m = Client().post(
+            "/api/mf_4m_deviations/save",
+            data=json.dumps({
+                "period": period_ym, "Entry_ID": "MF4M_1", "Key": "MF::MF1::ALL",
+                "Level": "MF", "Mini Factory": "MF1", "Product Number": "ALL",
+                "4M Category": "Material", "Issues": "Casting porosity trend",
+                "Department": "Quality", "Escalation": "Yes",
+            }),
+            content_type="application/json",
+            **pc_hdr,
+        )
+        self.assertEqual(r_mf4m.status_code, 200, r_mf4m.content)
+        self.assertEqual(r_mf4m.json()["deviation_type"], "MF_4M")
+
+        # 2. D+1 strict lock: PC cannot log/edit past D+1 Report Day deviation (403); Data Admin can (200)
+        r_d1_pc = Client().post(
+            "/api/report_day_deviations/save",
+            data=json.dumps({
+                "period": period_ym, "Entry_ID": "RDD_OLD_1", "Key": "PART::MF1::70010451",
+                "Mini Factory": "MF1", "Product Number": "70010451",
+                "Report_Date": old_iso, "Issues": "Old day edit",
+            }),
+            content_type="application/json",
+            **pc_hdr,
+        )
+        self.assertEqual(r_d1_pc.status_code, 403)
+
+        r_d1_da = Client().post(
+            "/api/report_day_deviations/save",
+            data=json.dumps({
+                "period": period_ym, "Entry_ID": "RDD_OLD_1", "Key": "PART::MF1::70010451",
+                "Mini Factory": "MF1", "Product Number": "70010451",
+                "Report_Date": old_iso, "Issues": "Admin backfill",
+            }),
+            content_type="application/json",
+            **da_hdr,
+        )
+        self.assertEqual(r_d1_da.status_code, 200)
+
+        # 3. To-Do List bulk workflow: SS ACK -> PC ACCEPT -> MFM ACCEPT (Final Lock) -> PC blocked (403) -> DA UNLOCK
+        r_ack = Client().post(
+            "/api/todo/bulk-action",
+            data=json.dumps({
+                "period": period_ym, "action": "ACK", "remark": "Verified on floor",
+                "items": [{"entry_id": "RDD_INLINE_1", "deviation_type": "REPORT_DAY"}],
+            }),
+            content_type="application/json",
+            **ss_hdr,
+        )
+        self.assertEqual(r_ack.status_code, 200, r_ack.content)
+        self.assertEqual(r_ack.json()["succeeded"], 1)
+
+        r_pc_acc = Client().post(
+            "/api/todo/bulk-action",
+            data=json.dumps({
+                "period": period_ym, "action": "ACCEPT", "remark": "PC accepted",
+                "items": [{"entry_id": "RDD_INLINE_1", "deviation_type": "REPORT_DAY"}],
+            }),
+            content_type="application/json",
+            **pc_hdr,
+        )
+        self.assertEqual(r_pc_acc.status_code, 200)
+
+        r_mfm_acc = Client().post(
+            "/api/todo/bulk-action",
+            data=json.dumps({
+                "period": period_ym, "action": "ACCEPT", "remark": "MFM final accept",
+                "items": [{"entry_id": "RDD_INLINE_1", "deviation_type": "REPORT_DAY"}],
+            }),
+            content_type="application/json",
+            **mfm_hdr,
+        )
+        self.assertEqual(r_mfm_acc.status_code, 200)
+        dev_locked = Deviation4M.objects.get(period_ym=period_ym, entry_id="RDD_INLINE_1")
+        self.assertTrue(dev_locked.mf_manager_locked)
+        self.assertEqual(dev_locked.workflow_status, "FINAL_ACCEPTED_MFM")
+
+        # PC cannot edit or delete after MF Manager final lock
+        r_pc_edit_locked = Client().post(
+            "/api/report_day_deviations/save",
+            data=json.dumps({
+                "period": period_ym, "Entry_ID": "RDD_INLINE_1", "Key": "PART::MF1::70010451",
+                "Mini Factory": "MF1", "Product Number": "70010451",
+                "Report_Date": today_iso, "Issues": "Post-lock edit attempt",
+            }),
+            content_type="application/json",
+            **pc_hdr,
+        )
+        self.assertEqual(r_pc_edit_locked.status_code, 403)
+
+        # Data Admin unlocks
+        r_unlock = Client().post(
+            "/api/todo/bulk-action",
+            data=json.dumps({
+                "period": period_ym, "action": "UNLOCK",
+                "items": [{"entry_id": "RDD_INLINE_1", "deviation_type": "REPORT_DAY"}],
+            }),
+            content_type="application/json",
+            **da_hdr,
+        )
+        self.assertEqual(r_unlock.status_code, 200)
+        self.assertFalse(Deviation4M.objects.get(period_ym=period_ym, entry_id="RDD_INLINE_1").mf_manager_locked)
+
+        # 4. Inline Missing Price save clears missing_price_exceptions immediately
+        d_before = Client().get(f"/api/data?period={period_ym}", **ph_hdr).json()
+        self.assertTrue(any(m["part"] == "70040999" for m in d_before["missing_price_exceptions"]))
+
+        self.assertEqual(
+            Client().post(
+                "/api/prices/save",
+                data=json.dumps({"period": period_ym, "entries": [{"part_no": "70040999", "unit_price": 420.5}]}),
+                content_type="application/json",
+                **pl_hdr,
+            ).status_code,
+            403,
+        )
+        r_pr = Client().post(
+            "/api/prices/save",
+            data=json.dumps({
+                "period": period_ym,
+                "entries": [{"part_no": "70040999", "product_name": "Unpriced Bracket", "unit_price": 420.5}],
+            }),
+            content_type="application/json",
+            **ph_hdr,
+        )
+        self.assertEqual(r_pr.status_code, 200, r_pr.content)
+        self.assertEqual(r_pr.json()["saved_count"], 1)
+        self.assertFalse(any(m["part"] == "70040999" for m in r_pr.json()["payload"]["missing_price_exceptions"]))
+        self.assertTrue(PartPriceOverride.objects.filter(period_ym=period_ym, part_no="70040999").exists())
+
+        # 5. Styled 4M Excel export (403 for TL/HR, 200 valid xlsx with formula sanitization for MFM)
+        self.assertEqual(
+            Client().post("/api/4m/export-xlsx", data=json.dumps({"period": period_ym}), content_type="application/json", **tl_hdr).status_code,
+            403,
+        )
+        self.assertEqual(
+            Client().post("/api/4m/export-xlsx", data=json.dumps({"period": period_ym}), content_type="application/json", **hr_hdr).status_code,
+            403,
+        )
+        r_x = Client().post(
+            "/api/4m/export-xlsx",
+            data=json.dumps({"period": period_ym, "department": "Maintenance"}),
+            content_type="application/json",
+            **mfm_hdr,
+        )
+        self.assertEqual(r_x.status_code, 200)
+        wb_out = openpyxl.load_workbook(io.BytesIO(r_x.content))
+        ws_out = wb_out.active
+        all_txt = " ".join(str(v) for row in ws_out.iter_rows(values_only=True) for v in row if v is not None)
+        self.assertIn("'=SUM(1,2) Spindle sensor trip", all_txt)
+        wb_out.close()
+
+        # 6. Plan Revision increments on planner/save + Controlled FF/LOG/001 PDF export
+        r_ps = Client().post(
+            "/api/planner/save",
+            data=json.dumps({
+                "period": period_ym,
+                "rows": [{
+                    "date": today_iso, "mf": "MF1", "line": "CWA Line 1",
+                    "part": "70010451", "name": "CWA 400 Pump",
+                    "shift_a": 100, "shift_b": 80, "shift_c": 60,
+                }],
+            }),
+            content_type="application/json",
+            **pl_hdr,
+        )
+        self.assertEqual(r_ps.status_code, 200)
+        rev_meta = r_ps.json()["payload"]["meta"]["plan_revision"]
+        self.assertGreaterEqual(rev_meta["revision_no"], 1)
+
+        r_pdf = Client().get(f"/api/planner/export-pdf?period={period_ym}&mf=MF1&date={today_iso}", **pl_hdr)
+        self.assertEqual(r_pdf.status_code, 200)
+        self.assertEqual(r_pdf["Content-Type"], "application/pdf")
+        self.assertTrue(r_pdf.content.startswith(b"%PDF-1.4"))
+        self.assertIn(b"FF/LOG/001", r_pdf.content)
+
+
+class V43BiometricManpowerTests(MisBaseTestCase):
+    """Tests Biometric Manpower v2 ingestion, 12h 1.5x shift math, Line Manager mapping, chronic streak, follow-ups, clear & export."""
+
+    def test_biometric_direct_clms_mapping_12h_chronic_followup_export_and_clear(self):
+        c = Client()
+        r_boot = c.post(
+            "/api/auth/bootstrap",
+            data=json.dumps({
+                "username": "data_admin",
+                "full_name": "Data Admin",
+                "password": "secretpassword",
+                "seed_plant_roles": True,
+                "directory_password": "rolepassword",
+            }),
+            content_type="application/json",
+        )
+        da_hdr = {"HTTP_AUTHORIZATION": f"Bearer {r_boot.json()['token']}"}
+
+        def hdr(uname):
+            res = Client().post("/api/auth/login", data=json.dumps({"username": uname, "password": "rolepassword"}), content_type="application/json")
+            self.assertEqual(res.status_code, 200)
+            return {"HTTP_AUTHORIZATION": f"Bearer {res.json()['token']}"}
+
+        hr_hdr = hdr("hr_team")
+        pc1_hdr = hdr("pc_mf1")
+        ph_hdr = hdr("plant_head")
+
+        direct_xlsx = _xlsx_bytes([
+            ("DailyAttendance", [
+                ["SrNo", "EmpNo", "Name", "Attendance Date", "Category", "CostCentre", "Designation", "Line Manager", "Department", "Shift Code", "IN", "OUT", "Net Hrs", "Remark"],
+                [1, "9001", "Rajesh Operator", "01-12-2026", "Direct", "MF1", "Operator", "6107-Ramesh Savant", "Production", "A1", "07:20", "19:30", "12:10", "Present"],
+                [2, "9002", "Suresh Chronic", "01-12-2026", "Direct", "MF1", "Operator", "6107-Ramesh Savant", "Production", "A", "", "", "00:00", "Absent"],
+                [3, "9002", "Suresh Chronic", "02-12-2026", "Direct", "MF1", "Operator", "6107-Ramesh Savant", "Production", "A", "", "", "00:00", "Absent"],
+                [4, "9002", "Suresh Chronic", "03-12-2026", "Direct", "MF1", "Operator", "6107-Ramesh Savant", "Production", "WO", "", "", "00:00", "Weekly Off"],
+                [5, "9002", "Suresh Chronic", "04-12-2026", "Direct", "MF1", "Operator", "6107-Ramesh Savant", "Production", "A", "", "", "00:00", "Absent"],
+                [6, "9003", "Priya Manager", "01-12-2026", "Staff", "MF1", "Manager", "6107-Ramesh Savant", "Production", "G", "08:30", "17:30", "09:00", "Present"],
+            ]),
+        ])
+
+        clms_xlsx = _xlsx_bytes([
+            ("CLMS", [
+                ["Daily Attendance Report - CLMS"],
+                ["Period: 2026-12 (Banner row 2)"],
+                ["SrNo", "EmpNo", "Name", "Contractor_Name", "Skill Type", "CostCentre", "Designation", "Attendance Date", "Shift Code", "IN", "OUT", "Net Hrs", "Remark"],
+                [1, "C501", "Contract Welder", "Apex Manpower", "Skilled", "MF2", "Operator", "01-12-2026", "B1", "19:25", "07:35", "12:10", "Present"],
+                [2, "C502", "Unmapped Guard", "SecuCo", "Unskilled", "ADMIN_GATE", "Security", "01-12-2026", "G", "08:00", "17:00", "09:00", "Present"],
+            ]),
+        ])
+
+        # 1. PC MF1 blocked on biometric upload (403); HR Team allowed (200)
+        r_pc_deny = Client().post(
+            "/api/biometric-manpower/upload",
+            data={"period": "2026-12", "source_type": "DIRECT", "file": _uploaded("DailyAttendance.xlsx", direct_xlsx)},
+            **pc1_hdr,
+        )
+        self.assertEqual(r_pc_deny.status_code, 403)
+
+        r_up_dir = Client().post(
+            "/api/biometric-manpower/upload",
+            data={"period": "2026-12", "source_type": "DIRECT", "file": _uploaded("DailyAttendance.xlsx", direct_xlsx)},
+            **hr_hdr,
+        )
+        self.assertEqual(r_up_dir.status_code, 200, r_up_dir.content)
+        self.assertEqual(r_up_dir.json()["parse_summary"]["blue_collar_count"], 0)
+        self.assertIn("6107-Ramesh Savant", r_up_dir.json()["parse_summary"]["unmapped_line_managers"])
+
+        # 2. Upload CLMS via Data Hub upload (U18) as HR Team
+        r_up_clms = Client().post(
+            "/api/data-hub/upload",
+            data={"period": "2026-12", "id": "bio_contract", "file": _uploaded("DailyAttendanceForCLMS.xlsx", clms_xlsx)},
+            **hr_hdr,
+        )
+        self.assertEqual(r_up_clms.status_code, 200, r_up_clms.content)
+        self.assertEqual(r_up_clms.json()["biometric_summary"]["blue_collar_count"], 1)
+        c501 = BiometricAttendanceRecord.objects.get(period_ym="2026-12", emp_no="C501")
+        self.assertEqual(c501.mapped_mf, "MF2")
+        self.assertTrue(c501.is_12h_shift)
+        self.assertEqual(c501.shift_equivalent, 1.5)
+        self.assertEqual(c501.eq_shift_b, 0.5)
+        self.assertEqual(c501.eq_shift_c, 1.0)
+
+        # 3. Save Line Manager -> MF1 mapping and verify automatic re-apply to DIRECT rows
+        r_lm_save = Client().post(
+            "/api/biometric-manpower/line-manager-map/save",
+            data=json.dumps({
+                "period": "2026-12",
+                "entries": [{"line_manager_name": "6107-Ramesh Savant", "mapped_mf": "MF1"}],
+            }),
+            content_type="application/json",
+            **hr_hdr,
+        )
+        self.assertEqual(r_lm_save.status_code, 200, r_lm_save.content)
+        self.assertEqual(r_lm_save.json()["reapplied"]["includedCount"], 5)
+        r9001 = BiometricAttendanceRecord.objects.get(period_ym="2026-12", emp_no="9001")
+        self.assertEqual(r9001.mapped_mf, "MF1")
+        self.assertEqual(r9001.shift_equivalent, 1.5)
+        self.assertEqual(r9001.eq_shift_a, 1.0)
+        self.assertEqual(r9001.eq_shift_b, 0.5)
+        self.assertFalse(BiometricAttendanceRecord.objects.get(period_ym="2026-12", emp_no="9003").is_blue_collar)
+
+        # Verify chronic streak detection across WO gap in biometric_summary
+        d_hr = Client().get("/api/data?period=2026-12", **hr_hdr).json()
+        self.assertTrue(d_hr["biometric_summary"]["available"])
+        self.assertEqual(d_hr["biometric_summary"]["chronic_count"], 1)
+
+        # 4. Follow-up MF scoping: PC MF1 denied on MF2 (403), allowed on MF1 (200)
+        self.assertEqual(
+            Client().post(
+                "/api/biometric-manpower/followup",
+                data=json.dumps({"period": "2026-12", "emp_key": "CONTRACT::C501", "mapped_mf": "MF2", "hr_status": "Called"}),
+                content_type="application/json",
+                **pc1_hdr,
+            ).status_code,
+            403,
+        )
+        r_fu = Client().post(
+            "/api/biometric-manpower/followup",
+            data=json.dumps({
+                "period": "2026-12", "emp_key": "DIRECT::9002", "source_type": "DIRECT",
+                "emp_no": "9002", "mapped_mf": "MF1", "hr_status": "Counselled", "owner": "MF1 Lead",
+            }),
+            content_type="application/json",
+            **pc1_hdr,
+        )
+        self.assertEqual(r_fu.status_code, 200)
+        self.assertEqual(r_fu.json()["followups"]["DIRECT::9002"]["hr_status"], "Counselled")
+
+        # 5. Styled 2-sheet Excel export
+        r_exp = Client().post(
+            "/api/biometric-manpower/export-xlsx",
+            data=json.dumps({"period": "2026-12", "workforce": "ALL"}),
+            content_type="application/json",
+            **hr_hdr,
+        )
+        self.assertEqual(r_exp.status_code, 200)
+        wb_bio = openpyxl.load_workbook(io.BytesIO(r_exp.content))
+        self.assertEqual(wb_bio.sheetnames, ["Plan vs Actual", "Absenteeism Follow-Up"])
+        wb_bio.close()
+
+        # 6. Clear strictly DATA_ADMIN only
+        self.assertEqual(
+            Client().post("/api/biometric-manpower/clear", data=json.dumps({"period": "2026-12"}), content_type="application/json", **hr_hdr).status_code,
+            403,
+        )
+        self.assertEqual(
+            Client().post("/api/biometric-manpower/clear", data=json.dumps({"period": "2026-12"}), content_type="application/json", **ph_hdr).status_code,
+            403,
+        )
+        r_clr = Client().post(
+            "/api/biometric-manpower/clear",
+            data=json.dumps({"period": "2026-12", "source_type": "CONTRACT"}),
+            content_type="application/json",
+            **da_hdr,
+        )
+        self.assertEqual(r_clr.status_code, 200)
+        self.assertEqual(BiometricAttendanceRecord.objects.filter(period_ym="2026-12", source_type="CONTRACT").count(), 0)
+        self.assertGreater(BiometricAttendanceRecord.objects.filter(period_ym="2026-12", source_type="DIRECT").count(), 0)
+
+        # 7. Delete Line Manager mapping re-applies cleanly
+        r_lm_del = Client().post(
+            "/api/biometric-manpower/line-manager-map/delete",
+            data=json.dumps({"period": "2026-12", "line_manager_key": "6107-Ramesh Savant"}),
+            content_type="application/json",
+            **hr_hdr,
+        )
+        self.assertEqual(r_lm_del.status_code, 200)
+        self.assertEqual(r_lm_del.json()["reapplied"]["includedCount"], 0)
+
+
+class V43InventoryAndManpowerCalcTests(MisBaseTestCase):
+    """Tests Inventory Control Tower (U19-U21, inv_esc CRUD), Automated Manpower Calc (U22-U24, 3-month Demand), and 10-role /api/data scoping."""
+
+    def test_inventory_control_tower_manpower_calc_and_10_role_scoping(self):
+        c = Client()
+        r_boot = c.post(
+            "/api/auth/bootstrap",
+            data=json.dumps({
+                "username": "data_admin",
+                "full_name": "Data Admin",
+                "password": "secretpassword",
+                "seed_plant_roles": True,
+                "directory_password": "rolepassword",
+            }),
+            content_type="application/json",
+        )
+        da_hdr = {"HTTP_AUTHORIZATION": f"Bearer {r_boot.json()['token']}"}
+
+        def hdr(uname):
+            res = Client().post("/api/auth/login", data=json.dumps({"username": uname, "password": "rolepassword"}), content_type="application/json")
+            self.assertEqual(res.status_code, 200)
+            return {"HTTP_AUTHORIZATION": f"Bearer {res.json()['token']}"}
+
+        proc_hdr = hdr("procurement_team")
+        mfm1_hdr = hdr("mfm_mf1")
+        pc1_hdr = hdr("pc_mf1")
+        hr_hdr = hdr("hr_team")
+        oh_hdr = hdr("op_head")
+
+        self.client.force_login(User.objects.get(username="data_admin"))
+        self._upload_full_folder(period="2026-12")
+
+        demand_3mo = _xlsx_bytes([
+            ("Demand", [
+                ["Mini Factory", "Part #", "Products", "Customer", "Month_M0_Plan", "Month_M1_Plan", "Month_M2_Plan", "Target 100%"],
+                ["MF1", "70010451", "CWA 400 Pump", "Hyundai", 6000, 6500, 7000, 6000],
+                ["MF2", "70030511", "EGR Valve", "Maruti", 4000, 4200, 4500, 4000],
+            ]),
+            ("Horizon_Config", [
+                ["Horizon", "Month_Label", "Working_Days", "Shifts_Per_Day"],
+                ["M0", "Dec", 26, 3],
+                ["M1", "Jan", 25, 3],
+                ["M2", "Feb", 24, 3],
+            ]),
+        ])
+        rm_master = _xlsx_bytes([
+            ("RM_Part_Master", [
+                ["RM_Part", "Description", "Supplier", "Mini_Factory", "Line", "Local_Import", "ABC_Class", "Unit_Price", "Safety_Days"],
+                ["9100401", "Stator Coil", "Apex Coil", "MF1", "CWA Line 1", "Local", "A", 120.0, 5],
+            ]),
+        ])
+        bom_master = _xlsx_bytes([
+            ("BOM_Master", [
+                ["FG_Part", "Customer", "Model", "RM_Part", "RM_Description", "Qty_Per_Assy"],
+                ["70010451", "Hyundai", "CWA 400 Pump", "9100401", "Stator Coil", 2],
+            ]),
+        ])
+        open_po_git = _xlsx_bytes([
+            ("Open_PO_GIT", [
+                ["RM_Part", "Supplier", "PO_Number", "Qty_In_Transit", "ETA_Date", "Mode"],
+                ["9100401", "Apex Coil", "PO450001", 3000, "2026-12-15", "Road"],
+            ]),
+        ])
+        mp_routing = _xlsx_bytes([
+            ("Part_Routing_Master", [
+                ["MF", "Part_Number", "Description", "Line_1", "Line_1_CT", "Total_FST_min", "OEE_M0_Pct", "OEE_M1_Pct", "OEE_M2_Pct", "Active_Flag"],
+                ["MF1", "70010451", "CWA 400 Pump", "CWA Line 1", 0.85, 8.0, 85, 85, 85, "Yes"],
+            ]),
+        ])
+        line_policy = _xlsx_bytes([
+            ("Lines", [
+                ["MF", "Line_Name", "Line_Loss_Factor", "Net_Machine_Hrs_Per_Shift", "Shifts_Per_Day", "Female_Eligible_Ops"],
+                ["MF1", "CWA Line 1", 1.18, 7.4, 3, 2],
+            ]),
+            ("MF_Policy", [
+                ["MF", "Team_Leaders_Per_Day", "Absenteeism_Pct", "Operator_Hrs_Per_Shift", "IE_Support_M0", "IE_Support_M1", "IE_Support_M2", "QA_Support_HC"],
+                ["MF1", 4, 12, 7.5, 2, 2, 2, 0],
+            ]),
+        ])
+        emp_tenure = _xlsx_bytes([
+            ("Employee_Master", [
+                ["Emp_No", "Employee_Name", "Department", "Category", "DOJ", "Include_In_Shopfloor_HC", "Status"],
+                ["E100", "Active Op", "MF1", "Blue Collar", "2022-01-10", "Yes", "Active"],
+                ["E101", "Left Op", "MF1", "Blue Collar", "2022-01-10", "Yes", "Left"],
+            ]),
+        ])
+
+        # 1. Upload Demand via Data Admin, U19-U21 via PROCUREMENT_TEAM, U22-U24 via MF_MANAGER
+        self.assertEqual(
+            Client().post("/api/data-hub/upload", data={"period": "2026-12", "id": "demand", "file": _uploaded("Demand.xlsx", demand_3mo)}, **da_hdr).status_code,
+            200,
+        )
+        for ds_id, fn, raw in (
+            ("rm_master", "RM_Part_Master.xlsx", rm_master),
+            ("bom_master", "BOM_Master.xlsx", bom_master),
+            ("open_po_git", "Open_PO_GIT.xlsx", open_po_git),
+        ):
+            r_u = Client().post("/api/data-hub/upload", data={"period": "2026-12", "id": ds_id, "file": _uploaded(fn, raw)}, **proc_hdr)
+            self.assertEqual(r_u.status_code, 200, f"Procurement upload failed for {ds_id}: {r_u.content}")
+
+        for ds_id, fn, raw in (
+            ("mp_routing", "Manpower_Routing_Master.xlsx", mp_routing),
+            ("line_policy", "Line_Capacity_Policy.xlsx", line_policy),
+            ("emp_tenure", "Employee_Master.xlsx", emp_tenure),
+        ):
+            r_u = Client().post("/api/data-hub/upload", data={"period": "2026-12", "id": ds_id, "file": _uploaded(fn, raw)}, **mfm1_hdr)
+            self.assertEqual(r_u.status_code, 200, f"MF Manager upload failed for {ds_id}: {r_u.content}")
+
+        # 2. Verify Inventory Control Tower & Manpower Calc payloads + auto_req_by_month -> Biometric plan_by_mf
+        d_da = Client().get("/api/data?period=2026-12", **da_hdr).json()
+        inv = d_da["inventory"]
+        self.assertTrue(inv["available"])
+        self.assertEqual(len(inv["rm_parts"]), 1)
+        self.assertEqual(inv["git_map"]["9100401"]["qty"], 3000.0)
+        fg_item = next(f for f in inv["fg_catalog"] if f["fg"] == "70010451")
+        self.assertEqual(fg_item["m0_plan"], 6000.0)
+        self.assertEqual(fg_item["m1_plan"], 6500.0)
+        self.assertEqual(fg_item["m2_plan"], 7000.0)
+
+        mpc = d_da["mp_calc"]
+        self.assertTrue(mpc["available"])
+        self.assertEqual(len(mpc["months"]), 3)
+        self.assertEqual(len(mpc["employees"]), 1)
+        self.assertGreater(mpc["auto_req_by_month"]["2026-12"]["MF1"], 0)
+
+        bio_da = Client().get("/api/biometric-manpower?period=2026-12", **da_hdr).json()
+        self.assertEqual(bio_da["plan_by_mf"]["MF1"], mpc["auto_req_by_month"]["2026-12"]["MF1"])
+
+        # 3. Inventory Escalations CRUD + MF scoping
+        r_iesc = Client().post(
+            "/api/save_inv_esc",
+            data=json.dumps({
+                "period": "2026-12", "Esc_ID": "IESC_1", "RM_Part": "9100401",
+                "Supplier": "Apex Coil", "Mini_Factory": "MF1",
+                "Action_Plan": "Expedite air shipment", "Severity": "Critical",
+            }),
+            content_type="application/json",
+            **proc_hdr,
+        )
+        self.assertEqual(r_iesc.status_code, 200, r_iesc.content)
+        self.assertEqual(len(r_iesc.json()["escalations"]), 1)
+
+        # PC MF1 cannot log MF2 inventory escalation (403)
+        self.assertEqual(
+            Client().post(
+                "/api/save_inv_esc",
+                data=json.dumps({"period": "2026-12", "RM_Part": "9100401", "Mini_Factory": "MF2", "Action_Plan": "Cross MF"}),
+                content_type="application/json",
+                **pc1_hdr,
+            ).status_code,
+            403,
+        )
+
+        # 4. 10-role /api/data scoping checks
+        d_hr = Client().get("/api/data?period=2026-12", **hr_hdr).json()
+        self.assertEqual(d_hr["products"], [])
+        self.assertFalse(d_hr["inventory"]["available"])
+        self.assertFalse(d_hr["mp_calc"]["available"])
+        self.assertFalse(d_hr["rmpm"]["available"])
+
+        d_proc = Client().get("/api/data?period=2026-12", **proc_hdr).json()
+        self.assertEqual(d_proc["products"], [])
+        self.assertTrue(d_proc["inventory"]["available"])
+        self.assertTrue(d_proc["rmpm"]["available"])
+        self.assertFalse(d_proc["crm"]["available"])
+        self.assertFalse(d_proc["mp_calc"]["available"])
+
+        self.assertTrue(Client().get("/api/data?period=2026-12", **mfm1_hdr).json()["mp_calc"]["available"])
+        self.assertFalse(Client().get("/api/data?period=2026-12", **pc1_hdr).json()["mp_calc"]["available"])
+        self.assertFalse(Client().get("/api/data?period=2026-12", **oh_hdr).json()["mp_calc"]["available"])
+
+        r_idel = Client().post(
+            "/api/delete_inv_esc",
+            data=json.dumps({"period": "2026-12", "Esc_ID": "IESC_1"}),
+            content_type="application/json",
+            **proc_hdr,
+        )
+        self.assertEqual(r_idel.status_code, 200)
+        self.assertEqual(InventoryEscalation.objects.filter(period_ym="2026-12").count(), 0)

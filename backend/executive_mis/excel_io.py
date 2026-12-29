@@ -467,6 +467,107 @@ def validate_parsed_workbook_for_slot(
             raise ValueError(f"Invalid 4M Deviation Log workbook '{label}': missing expected 4M columns.")
         return
 
+    if slot in ("bio_direct", "bio_contract"):
+        # Full biometric column detection (including CLMS 2-row banner skip) runs in biometric.py.
+        if not any(len(a) >= 2 for a in all_aoas):
+            raise ValueError(f"Invalid Biometric Attendance workbook '{label}': no data rows found.")
+        return
+
+    if slot == "rm_master":
+        ok = any(
+            _scan_header_match(
+                aoa,
+                lambda vals, _r: any(
+                    k in v for v in vals for k in ("rm_part", "part number", "part #", "material")
+                ),
+            )
+            for aoa in all_aoas
+        )
+        if not ok:
+            raise ValueError(f"Invalid RM Part Master workbook '{label}': missing RM_Part / Part Number column.")
+        return
+
+    if slot == "bom_master":
+        ok = any(
+            _scan_header_match(
+                aoa,
+                lambda vals, _r: any(k in v for v in vals for k in ("fg_part", "fg part", "parent", "assembly", "product number"))
+                and any(k in v for v in vals for k in ("rm_part", "rm part", "component", "child", "part number")),
+            )
+            for aoa in all_aoas
+        )
+        if not ok:
+            raise ValueError(f"Invalid BOM Master workbook '{label}': missing FG_Part and RM_Part columns.")
+        return
+
+    if slot == "open_po_git":
+        ok = any(
+            _scan_header_match(
+                aoa,
+                lambda vals, _r: any(k in v for v in vals for k in ("rm_part", "part", "material"))
+                and any(k in v for v in vals for k in ("qty", "quantity", "git", "transit", "eta", "po")),
+            )
+            for aoa in all_aoas
+        )
+        if not ok:
+            raise ValueError(f"Invalid Open PO / GIT workbook '{label}': missing RM_Part and Qty/ETA columns.")
+        return
+
+    if slot == "mp_routing":
+        ok = any(
+            _scan_header_match(
+                aoa,
+                lambda vals, _r: any(k in v for v in vals for k in ("part_number", "part", "mf"))
+                and any(k in v for v in vals for k in ("fst", "line_1", "oee", "mf", "description")),
+            )
+            for aoa in all_aoas
+        )
+        if not ok:
+            raise ValueError(f"Invalid Manpower Routing workbook '{label}': missing Part_Number / Total_FST_min columns.")
+        return
+
+    if slot == "line_policy":
+        ok = any(
+            _scan_header_match(
+                aoa,
+                lambda vals, _r: any(
+                    k in v for v in vals for k in ("line_name", "line_loss_factor", "absenteeism", "team_leaders", "mf")
+                ),
+            )
+            for aoa in all_aoas
+        )
+        if not ok:
+            raise ValueError(f"Invalid Line Capacity Policy workbook '{label}': missing Line_Name / MF policy columns.")
+        return
+
+    if slot == "emp_tenure":
+        ok = any(
+            _scan_header_match(
+                aoa,
+                lambda vals, _r: any(
+                    k in v for v in vals for k in ("emp_no", "empno", "employee_name", "name", "department", "doj")
+                ),
+            )
+            for aoa in all_aoas
+        )
+        if not ok:
+            raise ValueError(f"Invalid Employee Master workbook '{label}': missing Emp_No / Employee_Name columns.")
+        return
+
+    if slot == "inv_esc_log":
+        ok = any(
+            _scan_header_match(
+                aoa,
+                lambda vals, _r: any(
+                    k in v for v in vals for k in ("esc_id", "rm_part", "mini factory", "issue", "action")
+                ),
+            )
+            for aoa in all_aoas
+        )
+        if not ok:
+            raise ValueError(f"Invalid Inventory Escalation Log workbook '{label}': missing expected escalation columns.")
+        return
+
     if slot.startswith("manpower_"):
         ok = any(
             _scan_header_match(

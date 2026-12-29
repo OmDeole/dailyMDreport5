@@ -10,16 +10,24 @@ from django.utils.html import format_html
 
 from . import services
 from .models import (
+    BiometricAttendanceRecord,
+    BiometricFollowupAction,
+    BiometricLineManagerMap,
+    BiometricUploadBatch,
     CrmRolloverOutput,
     DailyPlanEntry,
     DashboardCallout,
     DashboardSnapshot,
     Deviation4M,
     InputFileUpload,
+    InventoryEscalation,
     ManpowerAction,
+    ManpowerCalcSnapshot,
     MisAuthToken,
     MisUserScope,
     ParsedWorkbookData,
+    PartPriceOverride,
+    PlanRevisionMetadata,
     ReportingPeriod,
     ShiftActualEntry,
     TodayEscalation,
@@ -194,17 +202,30 @@ class Deviation4MAdmin(admin.ModelAdmin):
     list_display = (
         "period_ym",
         "entry_id",
+        "deviation_type",
         "mini_factory",
         "shift",
         "product_number",
         "category_4m",
+        "department",
         "status",
         "workflow_status",
+        "mf_manager_locked",
         "escalation",
         "updated_at_display",
     )
-    list_filter = ("period_ym", "mini_factory", "category_4m", "status", "workflow_status", "shift")
-    search_fields = ("entry_id", "key", "product_number", "product_name", "issues", "responsible")
+    list_filter = (
+        "period_ym",
+        "deviation_type",
+        "mini_factory",
+        "category_4m",
+        "department",
+        "status",
+        "workflow_status",
+        "mf_manager_locked",
+        "shift",
+    )
+    search_fields = ("entry_id", "key", "product_number", "product_name", "issues", "responsible", "department")
 
 
 @admin.register(TodayEscalation)
@@ -320,3 +341,110 @@ class WorkflowAuditLogAdmin(admin.ModelAdmin):
     )
     list_filter = ("period_ym", "item_type", "mf", "shift", "action", "actor_role")
     search_fields = ("item_key", "part", "actor_username", "actor_name", "remark")
+
+
+@admin.register(PartPriceOverride)
+class PartPriceOverrideAdmin(admin.ModelAdmin):
+    list_display = ("period_ym", "part_no", "product_name", "unit_price", "updated_by_name", "updated_at_iso")
+    list_filter = ("period_ym",)
+    search_fields = ("part_no", "product_name", "updated_by_name")
+
+
+@admin.register(InventoryEscalation)
+class InventoryEscalationAdmin(admin.ModelAdmin):
+    list_display = (
+        "period_ym",
+        "esc_id",
+        "rm_part",
+        "supplier",
+        "mini_factory",
+        "reason_category",
+        "severity",
+        "eta_date",
+        "status",
+        "action_owner",
+        "updated_at_display",
+    )
+    list_filter = ("period_ym", "mini_factory", "severity", "status", "reason_category")
+    search_fields = ("esc_id", "rm_part", "description", "supplier", "action_plan", "action_owner")
+
+
+@admin.register(PlanRevisionMetadata)
+class PlanRevisionMetadataAdmin(admin.ModelAdmin):
+    list_display = (
+        "period_ym",
+        "revision_no",
+        "last_revised_at",
+        "last_revised_by",
+        "last_revised_role",
+        "last_revised_source",
+    )
+    list_filter = ("last_revised_source",)
+    search_fields = ("period_ym", "last_revised_by", "last_change_summary")
+
+
+@admin.register(BiometricLineManagerMap)
+class BiometricLineManagerMapAdmin(admin.ModelAdmin):
+    list_display = ("line_manager_name", "mapped_mf", "line_manager_key", "updated_by_name", "updated_at_iso")
+    list_filter = ("mapped_mf",)
+    search_fields = ("line_manager_name", "line_manager_key", "mapped_mf")
+
+
+@admin.register(BiometricAttendanceRecord)
+class BiometricAttendanceRecordAdmin(admin.ModelAdmin):
+    list_display = (
+        "period_ym",
+        "attendance_date",
+        "source_type",
+        "emp_no",
+        "name",
+        "mapped_mf",
+        "attendance_status",
+        "primary_shift",
+        "is_12h_shift",
+        "shift_equivalent",
+        "is_blue_collar",
+    )
+    list_filter = ("period_ym", "source_type", "mapped_mf", "attendance_status", "is_blue_collar", "is_12h_shift")
+    search_fields = ("record_key", "emp_no", "name", "line_manager", "cost_centre")
+
+
+@admin.register(BiometricUploadBatch)
+class BiometricUploadBatchAdmin(admin.ModelAdmin):
+    list_display = (
+        "period_ym",
+        "id",
+        "source_type",
+        "filename",
+        "parsed_rows",
+        "blue_collar_count",
+        "excluded_count",
+        "min_date",
+        "max_date",
+        "uploaded_by_name",
+        "uploaded_at_iso",
+    )
+    list_filter = ("period_ym", "source_type")
+    search_fields = ("filename", "uploaded_by_name")
+
+
+@admin.register(BiometricFollowupAction)
+class BiometricFollowupActionAdmin(admin.ModelAdmin):
+    list_display = (
+        "period_ym",
+        "emp_key",
+        "source_type",
+        "mapped_mf",
+        "hr_status",
+        "owner",
+        "target_date",
+        "updated_by_name",
+    )
+    list_filter = ("period_ym", "source_type", "mapped_mf", "hr_status")
+    search_fields = ("emp_key", "emp_no", "owner", "supervisor_action")
+
+
+@admin.register(ManpowerCalcSnapshot)
+class ManpowerCalcSnapshotAdmin(admin.ModelAdmin):
+    list_display = ("period_ym", "updated_by_name", "updated_at")
+    search_fields = ("period_ym", "updated_by_name")

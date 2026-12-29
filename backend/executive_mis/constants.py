@@ -28,6 +28,23 @@ MAX_UPLOAD_FILE_COUNT = 250
 
 GENERATED_4M_SLOT = "generated_4m_log"
 GENERATED_4M_REL_PATH = "Executive_4M_Deviation_Log.xlsx"
+GENERATED_INV_ESC_SLOT = "generated_inv_esc_log"
+GENERATED_INV_ESC_REL_PATH = "Inventory_Escalation_Log.xlsx"
+
+STANDARD_DEPARTMENTS: Tuple[str, ...] = (
+    "Production",
+    "Maintenance",
+    "Supply Chain / Purchase",
+    "Quality",
+    "Tool Room",
+    "Engineering",
+    "Store / Logistics",
+    "Utility / Electrical",
+    "Planning",
+    "HR / Admin",
+    "Customer / Sales",
+    "Other",
+)
 
 
 @dataclass(frozen=True)
@@ -237,6 +254,141 @@ FILE_SLOTS: Tuple[FileSlotSpec, ...] = (
         is_singleton=False,
         category="Manpower Data/Machining",
     ),
+    # v43 Biometric Manpower (Direct & CLMS Contract)
+    FileSlotSpec(
+        slot="bio_direct",
+        canonical_name="DailyAttendance.xlsx",
+        stems=("dailyattendance", "daily attendance", "daily_attendance"),
+        perm_codename="upload_bio_direct",
+        perm_name="Can upload Biometric Direct Attendance",
+        core_required=False,
+        in_grid=False,
+        grid_required=False,
+        description="Biometric Direct/On-Roll daily attendance (.xls/.xlsx) — MF via Line Manager",
+        target_subdir="Manpower Data/Biometric",
+        is_singleton=True,
+        category="Manpower Data/Biometric",
+    ),
+    FileSlotSpec(
+        slot="bio_contract",
+        canonical_name="DailyAttendanceForCLMS.xlsx",
+        stems=(
+            "dailyattendanceforclms",
+            "daily attendance for clms",
+            "daily_attendance_for_clms",
+            "dailyattendanceclms",
+            "clms",
+            "dailyattendancec",
+            "daily attendance c",
+            "daily_attendance_c",
+            "dailyattendance c",
+        ),
+        perm_codename="upload_bio_contract",
+        perm_name="Can upload Biometric Contract (CLMS) Attendance",
+        core_required=False,
+        in_grid=False,
+        grid_required=False,
+        description="Biometric Contract daily attendance (DailyAttendanceForCLMS.xlsx) — MF via CostCentre",
+        target_subdir="Manpower Data/Biometric",
+        is_singleton=True,
+        category="Manpower Data/Biometric",
+    ),
+    # v43 Inventory Control Tower & Automated Manpower Calculator Masters
+    FileSlotSpec(
+        slot="rm_master",
+        canonical_name="RM_Part_Master.xlsx",
+        stems=("rm_part_master", "rm part master", "rmpartmaster"),
+        perm_codename="upload_rm_master",
+        perm_name="Can upload RM_Part_Master.xlsx",
+        core_required=False,
+        in_grid=False,
+        grid_required=False,
+        description="RM/PM master (Supplier, Planner, Origin, ABC, Cap, Alt P/N)",
+    ),
+    FileSlotSpec(
+        slot="bom_master",
+        canonical_name="BOM_Master.xlsx",
+        stems=("bom_master", "bom master", "bommaster"),
+        perm_codename="upload_bom_master",
+        perm_name="Can upload BOM_Master.xlsx",
+        core_required=False,
+        in_grid=False,
+        grid_required=False,
+        description="Pure FG-to-RM BOM explosion links",
+    ),
+    FileSlotSpec(
+        slot="open_po_git",
+        canonical_name="Open_PO_GIT.xlsx",
+        stems=(
+            "open_po_git",
+            "open po git",
+            "openpogit",
+            "open_po_and_git",
+            "open po and git",
+            "open po & git",
+            "po_git",
+            "po git",
+            "open_po",
+            "open po",
+            "import_dsr",
+            "import dsr",
+            "importdsr",
+            "goods_in_transit",
+            "goods in transit",
+            "goodsintransit",
+            "git",
+        ),
+        perm_codename="upload_open_po_git",
+        perm_name="Can upload Open_PO_GIT.xlsx",
+        core_required=False,
+        in_grid=False,
+        grid_required=False,
+        description="Open PO / Goods in Transit / ASN with ETA dates",
+    ),
+    FileSlotSpec(
+        slot="mp_routing",
+        canonical_name="Manpower_Routing_Master.xlsx",
+        stems=("manpower_routing_master", "manpower routing master", "manpowerroutingmaster"),
+        perm_codename="upload_mp_routing",
+        perm_name="Can upload Manpower_Routing_Master.xlsx",
+        core_required=False,
+        in_grid=False,
+        grid_required=False,
+        description="Part-level line routing, Cycle Time, FST & OEE targets",
+    ),
+    FileSlotSpec(
+        slot="line_policy",
+        canonical_name="Line_Capacity_Policy.xlsx",
+        stems=("line_capacity_policy", "line capacity policy", "linecapacitypolicy"),
+        perm_codename="upload_line_policy",
+        perm_name="Can upload Line_Capacity_Policy.xlsx",
+        core_required=False,
+        in_grid=False,
+        grid_required=False,
+        description="Lines & MF Policy for Manpower Calculator",
+    ),
+    FileSlotSpec(
+        slot="emp_tenure",
+        canonical_name="Employee_Master.xlsx",
+        stems=("employee_master", "employee master", "employeemaster"),
+        perm_codename="upload_emp_tenure",
+        perm_name="Can upload Employee_Master.xlsx",
+        core_required=False,
+        in_grid=False,
+        grid_required=False,
+        description="Available HC and Tenure Skill-Mix master",
+    ),
+    FileSlotSpec(
+        slot="inv_esc_log",
+        canonical_name="Inventory_Escalation_Log.xlsx",
+        stems=("inventory_escalation_log", "inventory escalation log", "inventoryescalationlog"),
+        perm_codename="upload_inv_esc_log",
+        perm_name="Can upload Inventory_Escalation_Log.xlsx",
+        core_required=False,
+        in_grid=False,
+        grid_required=False,
+        description="Inventory shortage escalation log workbook",
+    ),
 )
 
 SLOT_MAP: Dict[str, FileSlotSpec] = {s.slot: s for s in FILE_SLOTS}
@@ -286,13 +438,15 @@ DEVIATION_COLS: List[str] = [
     "Target Date",
     "Recoverable",
     "Escalation",
+    "Department",
     "Status",
     "Updated At",
     "Report_Date",
+    "Deviation_Type",
 ]
 
 # ==============================================================================
-# PLANT ROLES & SCOPE HELPERS
+# PLANT ROLES & SCOPE HELPERS (10 Canonical Roles in v43)
 # ==============================================================================
 PLANT_ROLES: Tuple[str, ...] = (
     "DATA_ADMIN",
@@ -303,6 +457,8 @@ PLANT_ROLES: Tuple[str, ...] = (
     "MF_MANAGER",
     "PLANT_HEAD",
     "OPERATION_HEAD",
+    "HR_TEAM",
+    "PROCUREMENT_TEAM",
 )
 
 EXECUTIVE_VIEWER_ROLE = "EXECUTIVE_VIEWER"
@@ -319,6 +475,8 @@ ROLE_LABELS: Dict[str, str] = {
     "MF_MANAGER": "Mini Factory Manager",
     "PLANT_HEAD": "Plant Head",
     "OPERATION_HEAD": "Operation Head",
+    "HR_TEAM": "HR Team Member",
+    "PROCUREMENT_TEAM": "Purchase & Procurement Team",
     "EXECUTIVE_VIEWER": "Executive Viewer",
 }
 
@@ -494,26 +652,47 @@ def match_required_input_file(
         return MatchedUploadTarget(matched=False, reason="Unsupported file type")
 
     norm_stem = re.sub(r"\s+", " ", p.stem).strip().lower()
-    if "crm_weekly_rollover" in norm_stem or "crm weekly rollover" in norm_stem:
+    norm_stem_spaced = re.sub(r"\s+", " ", re.sub(r"[_-]+", " ", norm_stem)).strip()
+    if "crm_weekly_rollover" in norm_stem or "crm weekly rollover" in norm_stem_spaced:
         return MatchedUploadTarget(
             matched=False,
             reason="Generated rollover output is stored directly in the database",
         )
 
-    # 1. Exact standard singleton slots (including deviation_log and manpower_req)
+    # 1. Exact standard singleton slots (including deviation_log, manpower_req, biometric, v43 masters)
     for spec in FILE_SLOTS:
         if not spec.stems:
             continue
-        if norm_stem in spec.stems:
-            rel_dest = f"{spec.target_subdir}/{spec.canonical_name}" if spec.target_subdir else spec.canonical_name
+        if norm_stem in spec.stems or norm_stem_spaced in spec.stems:
+            # Preserve original .xls vs .xlsx extension for biometric files
+            canon_name = spec.canonical_name
+            if spec.slot in ("bio_direct", "bio_contract") and ext in (".xls", ".xlsx"):
+                stem_base = PurePosixPath(spec.canonical_name).stem
+                canon_name = f"{stem_base}{ext}"
+            rel_dest = f"{spec.target_subdir}/{canon_name}" if spec.target_subdir else canon_name
             return MatchedUploadTarget(
                 matched=True,
                 slot=spec.slot,
-                canonical_name=spec.canonical_name,
+                canonical_name=canon_name,
                 rel_dest=rel_dest,
                 subfolder=spec.target_subdir,
                 category=spec.category,
             )
+
+    # 1b. Pattern variants for Open_PO_GIT (Open_PO_GIT_Dec2026, Import_DSR_*, Goods_In_Transit_*, GIT_*)
+    if (
+        re.match(r"^(open[\s_-]*po[\s_&-]*git|open[\s_-]*po[\s_-]*and[\s_-]*git|po[\s_-]*git|import[\s_-]*dsr|goods[\s_-]*in[\s_-]*transit)\b", norm_stem)
+        or re.match(r"^(open po git|open po & git|open po and git|po git|import dsr|goods in transit|open po git template)\b", norm_stem_spaced)
+        or re.match(r"^git[\s_-]*(report|list|data|sheet|file|asn|tracker|open|template|\d)", norm_stem)
+    ):
+        return MatchedUploadTarget(
+            matched=True,
+            slot="open_po_git",
+            canonical_name="Open_PO_GIT.xlsx",
+            rel_dest="Open_PO_GIT.xlsx",
+            subfolder="",
+            category="Standard Input",
+        )
 
     # 2. Manpower attendance unit files (multi-file slots)
     mp_unit = _detect_manpower_unit(rel_path or norm_orig, base_name, explicit_subfolder)

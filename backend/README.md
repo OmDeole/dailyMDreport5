@@ -121,19 +121,21 @@ Run `python manage.py setup_mis_roles` (idempotent; supports `--prefix`; never d
 ### Action Permissions
 - `executive_mis.view_mis_dashboard`, `manage_mis_periods`, `manage_4m_deviations`, `manage_callouts`, `manage_manpower_actions`, `run_crm_rollover`
 
-### Plant Roles & RBAC Enforcement (8 Roles, Actions A1–A10, 15 Datasets + Bulk)
-- **`DATA_ADMIN`**: Full system & user administration (`A1–A10`, all 15 datasets, bulk upload, missing price).
-- **`PLANT_HEAD`**: Plant-wide write across operations (`A1–A9`, all 15 datasets, bulk upload, missing price; **no** Users & Roles `A10`).
-- **`OPERATION_HEAD`**: Plant-wide **read-only oversight** (missing price stripped; no write/upload/workflow actions).
-- **`PRODUCTION_PLANNER`**: Plant-wide read + `A1`, `A2`, `A3` + 8 planning datasets (`U1–U4`, `U6–U8`, `U10`; **no** `MB51`, `MB52`, `Manpower Requirement`, Attendance, or Bulk Upload; workflow audit & missing price stripped).
-- **`MF_MANAGER`**: Assigned Mini Factory only; `A4`, `A5`, `A6`, `A9`, Today Escalations (own MF); **no** Data Hub uploads, workflow approvals, callouts, or planner edits.
-- **`PRODUCTION_COORDINATOR`**: Assigned Mini Factory only; `A4`, `A5`, `A6`, `A9`, Today Escalations (own MF), and own MF Attendance upload (`U13–U16`).
-- **`SHIFT_SUPERVISOR`**: Plant-wide MFs scoped to login Shift (`A`/`B`/`C`) on shift actuals, 4M issues, and audit logs; `A4` (own shift), `A5`, Today Escalations save; **no** delete, workflow approval, RMPM, CRM, or uploads.
-- **`TEAM_LEADER`**: Assigned MF and login Shift only; `A4` (same-day + status lock) and `A5` only.
+### Plant Roles & RBAC Enforcement (10 Roles, Actions A1–A10, 17 Datasets + Bulk)
+- **`DATA_ADMIN`**: Full system & user administration (`A1–A10`, all 17 datasets, bulk upload, missing price, inline price save, To-Do `UNLOCK`, Biometric `clear`).
+- **`PLANT_HEAD`**: Plant-wide write across operations (`A1–A9`, all 17 datasets, bulk upload, missing price, inline price save, Biometric upload; **no** Users & Roles `A10` or Biometric `clear`).
+- **`OPERATION_HEAD`**: Plant-wide **read-only oversight** (missing price, biometric & manpower calc stripped; no write/upload/workflow actions).
+- **`PRODUCTION_PLANNER`**: Plant-wide read + `A1`, `A2`, `A3` + planning & v43 master datasets (`U1–U4`, `U6–U7`, `U10`, `U19–U24`; **no** `MB51`, `MB52`, Biometric, or Bulk Upload; workflow audit, biometric, manpower calc & missing price stripped).
+- **`MF_MANAGER`**: Assigned Mini Factory only; `A4`, `A5`, `A6` (within D+1 before final lock), `A9`, To-Do Final `ACCEPT`/`REJECT` (sets `MF_Manager_Locked`), Today/Inventory Escalations (own MF), Manpower Calc (`mp_calc`) + uploads `U22–U24` (`mp_routing`, `line_policy`, `emp_tenure`).
+- **`PRODUCTION_COORDINATOR`**: Assigned Mini Factory only; `A4`, `A5`, `A6` (within D+1 before final lock), `A9`, To-Do `ACCEPT`/`REJECT`, Today/Inventory Escalations (own MF), MF-scoped Biometric follow-ups.
+- **`SHIFT_SUPERVISOR`**: Plant-wide MFs scoped to login Shift (`A`/`B`/`C`) on shift actuals, 4M issues, and audit logs; `A4` (own shift), `A5`, To-Do `ACK`, Today Escalations save; **no** delete, RMPM, CRM, Biometric, Inventory, or uploads.
+- **`TEAM_LEADER`**: Assigned MF and login Shift only; `A4` (same-day + status lock, incl. inline 4M deviations) and `A5` only.
+- **`HR_TEAM`**: Plant-wide Biometric Manpower v2 (`GET /api/biometric-manpower`, uploads `U17` `DailyAttendance.xls/.xlsx` & `U18` `DailyAttendanceForCLMS.xlsx`, Line Manager → MF mapping, chronic absenteeism follow-ups & 2-sheet Excel export).
+- **`PROCUREMENT_TEAM`**: Plant-wide RMPM Monitoring & v43 Inventory Control Tower (`U2`, `U9`, `U10`, `U19` `RM_Part_Master`, `U20` `BOM_Master`, `U21` `Open_PO_GIT`, Inventory Escalation CRUD).
 
 ### Groups Created
 - **Functional / Legacy**: `MIS_Admin`, `MIS_Executive_Viewer`, `MIS_PPC_Planner`, `MIS_SAP_Inventory_Uploader`, `MIS_SCM_RMPM_Uploader`, `MIS_Finance_Uploader`, `MIS_HR_Manpower_Admin`, `MIS_MF1_Supervisor`, `MIS_MF2_Supervisor`, `MIS_MF3_Supervisor`, `MIS_Machining_Supervisor`
-- **Plant Roles**: `MIS_Data_Admin`, `MIS_Plant_Head`, `MIS_Operation_Head`, `MIS_Production_Planner`, `MIS_Production_Coordinator`, `MIS_MF_Manager`, `MIS_Shift_Supervisor`, `MIS_Team_Leader`
+- **10 Plant Roles**: `MIS_Data_Admin`, `MIS_Plant_Head`, `MIS_Operation_Head`, `MIS_Production_Planner`, `MIS_Production_Coordinator`, `MIS_MF_Manager`, `MIS_Shift_Supervisor`, `MIS_Team_Leader`, `MIS_HR_Team`, `MIS_Procurement_Team`
 
 Users can hold multiple groups or individual `upload_*` permissions directly in Django Admin. For MF-scoped roles (`TEAM_LEADER`, `PRODUCTION_COORDINATOR`, `MF_MANAGER`), assign `MisUserScope.assigned_mf` (`MF1`, `MF2`, `MF3`, `Machining`) in Django Admin.
 
@@ -165,7 +167,7 @@ Users can hold multiple groups or individual `upload_*` permissions directly in 
 ## 6. Windows Server + IIS Production Deployment
 
 1. Build the frontend (`npm run build`) and deploy `dist/` to the IIS site root.
-2. Copy `backend/web.config.example` to `dist/web.config` (enables 30 MB request limit and ARR URL Rewrite rules `Proxy_MIS_API_to_Django`, `Proxy_Django_Admin`, and `React_SPA_Fallback` while preserving `Host`).
+2. `public/web.config` (matching `backend/web.config.example`) is automatically copied to `dist/web.config` during `npm run build` — it enables the 30 MB request limit and ARR URL Rewrite rules `Proxy_MIS_API_to_Django`, `Proxy_Django_Admin`, and `React_SPA_Fallback` while preserving `Host`.
 3. Run Django behind Waitress on localhost:
    ```bash
    waitress-serve --listen=127.0.0.1:8006 config.wsgi:application

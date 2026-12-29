@@ -11,13 +11,34 @@ from .constants import (
     ACTION_PERMISSIONS,
     ALL_UPLOAD_PERM_CODENAMES,
     FILE_SLOTS,
+    MANPOWER_UNIT_TO_SLOT,
     SLOT_MAP,
+    mf_matches,
 )
 from .data_hub import (
     can_actor_bulk_upload,
     can_actor_edit_dataset,
     get_dataset_id_for_slot,
 )
+
+# Canonical v43 role sets shared across views and permission checks
+BIOMETRIC_READ_ROLES = (
+    "DATA_ADMIN", "PLANT_HEAD", "OPERATION_HEAD", "PRODUCTION_PLANNER",
+    "PRODUCTION_COORDINATOR", "MF_MANAGER", "SHIFT_SUPERVISOR", "HR_TEAM",
+)
+BIOMETRIC_UPLOAD_ROLES = ("DATA_ADMIN", "PLANT_HEAD", "HR_TEAM")
+BIOMETRIC_FOLLOWUP_ROLES = ("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_COORDINATOR", "MF_MANAGER", "HR_TEAM")
+INV_ESC_ROLES = ("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_PLANNER", "PRODUCTION_COORDINATOR", "MF_MANAGER", "PROCUREMENT_TEAM")
+TODO_BULK_ROLES = ("DATA_ADMIN", "PLANT_HEAD", "SHIFT_SUPERVISOR", "PRODUCTION_COORDINATOR", "MF_MANAGER")
+EXPORT_4M_ROLES = (
+    "DATA_ADMIN", "PLANT_HEAD", "OPERATION_HEAD", "PRODUCTION_PLANNER",
+    "PRODUCTION_COORDINATOR", "MF_MANAGER", "SHIFT_SUPERVISOR",
+)
+PRICES_SAVE_ROLES = ("DATA_ADMIN", "PLANT_HEAD")
+DEVIATION_WRITE_ROLES = (
+    "DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_COORDINATOR", "MF_MANAGER", "SHIFT_SUPERVISOR", "TEAM_LEADER",
+)
+DEVIATION_DELETE_ROLES = ("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_COORDINATOR", "MF_MANAGER")
 
 OPEN_MODE_ACTOR: Dict[str, Any] = {
     "user_id": "USR_OPEN",
@@ -112,7 +133,7 @@ def actor_can_access_slot(
     *,
     is_open_anon: bool = False,
 ) -> bool:
-    """Enforce RBAC PDF §5 per-dataset matrix + monolith per-slot upload_* permissions."""
+    """Enforce v43 per-dataset matrix + monolith per-slot upload_* permissions."""
     if is_open_anon:
         return True
     if is_unrestricted_superuser(user, safe_user):
@@ -120,10 +141,19 @@ def actor_can_access_slot(
     ds_id = get_dataset_id_for_slot(slot)
     if ds_id:
         return can_actor_edit_dataset(user, safe_user, ds_id, is_open_mode=is_open_anon)
-    # Non-Data-Hub slots such as deviation_log
+    # Non-Data-Hub & legacy slots (deviation_log, inv_esc_log, exchange, manpower_req, manpower_mf1..machining)
     role = str((safe_user or {}).get("role") or "").upper()
     if role in ("DATA_ADMIN", "PLANT_HEAD"):
         return True
+    if role == "PRODUCTION_COORDINATOR":
+        for unit_lbl, mp_slot in MANPOWER_UNIT_TO_SLOT.items():
+            if slot == mp_slot and mf_matches(str((safe_user or {}).get("assigned_mf") or "ALL"), unit_lbl):
+                return True
+        if user is not None:
+            spec = SLOT_MAP.get(slot)
+            if spec and user.has_perm(f"executive_mis.{spec.perm_codename}"):
+                return True
+        return False
     if role == "EXECUTIVE_VIEWER" and user is not None:
         if user.has_perm("executive_mis.upload_all_mis_files"):
             return True
@@ -136,9 +166,8 @@ def actor_can_access_slot(
 def check_legacy_input_files_access(
     request: HttpRequest,
 ) -> Tuple[Optional[int], Optional[Dict[str, Any]], Optional[Any], Optional[Dict[str, Any]], bool]:
-    """RBAC PDF §5 Legacy API Note: allow DATA_ADMIN, PLANT_HEAD, PRODUCTION_PLANNER,
-    PRODUCTION_COORDINATOR, plus monolith functional uploaders holding any upload_* perm.
-    Block OPERATION_HEAD, MF_MANAGER, SHIFT_SUPERVISOR, TEAM_LEADER, and plain viewers.
+    """Allow roles with upload privileges (plus monolith functional uploaders holding any upload_* perm).
+    Block OPERATION_HEAD, SHIFT_SUPERVISOR, TEAM_LEADER, and plain viewers.
     """
     user, safe_user, _, is_open_anon = get_request_actor(request)
     if safe_user is None:
@@ -147,7 +176,15 @@ def check_legacy_input_files_access(
         return None, None, user, safe_user, is_open_anon
 
     role = str(safe_user.get("role") or "").upper()
-    if role in ("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_PLANNER", "PRODUCTION_COORDINATOR"):
+    if role in (
+        "DATA_ADMIN",
+        "PLANT_HEAD",
+        "PRODUCTION_PLANNER",
+        "PRODUCTION_COORDINATOR",
+        "MF_MANAGER",
+        "HR_TEAM",
+        "PROCUREMENT_TEAM",
+    ):
         return None, None, user, safe_user, False
     if role == "EXECUTIVE_VIEWER" and user is not None:
         for code in ALL_UPLOAD_PERM_CODENAMES:
@@ -317,7 +354,7 @@ def get_user_permissions_summary(request: HttpRequest) -> Dict[str, Any]:
     can_mp = bool(
         is_open_anon
         or is_super
-        or role in ("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_COORDINATOR", "MF_MANAGER")
+        or role in ("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_COORDINATOR", "MF_MANAGER", "HR_TEAM")
         or (role == "EXECUTIVE_VIEWER" and action_perms.get("manage_manpower_actions"))
     )
     can_crm = bool(
@@ -328,6 +365,9 @@ def get_user_permissions_summary(request: HttpRequest) -> Dict[str, Any]:
     )
     can_users = bool(is_open_anon or is_super or role == "DATA_ADMIN")
     can_exec_export = bool(is_open_anon or is_super or role in ("DATA_ADMIN", "PLANT_HEAD"))
+    can_bio_upload = bool(is_open_anon or is_super or role in BIOMETRIC_UPLOAD_ROLES)
+    can_inv_esc = bool(is_open_anon or is_super or role in INV_ESC_ROLES)
+    can_save_prices = bool(is_open_anon or is_super or role in PRICES_SAVE_ROLES)
 
     return {
         "ok": True,
@@ -351,4 +391,7 @@ def get_user_permissions_summary(request: HttpRequest) -> Dict[str, Any]:
         "can_run_crm_rollover": can_crm,
         "can_manage_users": can_users,
         "can_export_exec": can_exec_export,
+        "can_biometric_upload": can_bio_upload,
+        "can_manage_inv_esc": can_inv_esc,
+        "can_save_prices": can_save_prices,
     }

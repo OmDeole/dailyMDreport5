@@ -42,6 +42,8 @@ ROLE_TO_GROUP_SUFFIX: Dict[str, str] = {
     "MF_MANAGER": "MF_Manager",
     "SHIFT_SUPERVISOR": "Shift_Supervisor",
     "TEAM_LEADER": "Team_Leader",
+    "HR_TEAM": "HR_Team",
+    "PROCUREMENT_TEAM": "Procurement_Team",
     "EXECUTIVE_VIEWER": "Executive_Viewer",
 }
 
@@ -82,6 +84,8 @@ GROUP_PERMISSION_SPECS: Dict[str, Tuple[str, ...]] = {
         "upload_manpower_mf2",
         "upload_manpower_mf3",
         "upload_manpower_machining",
+        "upload_bio_direct",
+        "upload_bio_contract",
         "manage_manpower_actions",
     ),
     "MF1_Supervisor": (
@@ -108,7 +112,7 @@ GROUP_PERMISSION_SPECS: Dict[str, Tuple[str, ...]] = {
         "manage_4m_deviations",
         "manage_manpower_actions",
     ),
-    # Plant-role groups (strictly aligned with RBAC Documentation PDF)
+    # 10 Plant-role groups (v43 RBAC)
     "Data_Admin": tuple(sorted(ALL_MIS_PERM_CODENAMES)),
     "Plant_Head": tuple(sorted(ALL_MIS_PERM_CODENAMES)),
     "Operation_Head": (
@@ -123,6 +127,12 @@ GROUP_PERMISSION_SPECS: Dict[str, Tuple[str, ...]] = {
         "upload_exchange",
         "upload_rmpm",
         "upload_prod_plan",
+        "upload_rm_master",
+        "upload_bom_master",
+        "upload_open_po_git",
+        "upload_mp_routing",
+        "upload_line_policy",
+        "upload_emp_tenure",
         "manage_mis_periods",
         "run_crm_rollover",
         "view_mis_dashboard",
@@ -133,6 +143,9 @@ GROUP_PERMISSION_SPECS: Dict[str, Tuple[str, ...]] = {
         "view_mis_dashboard",
     ),
     "MF_Manager": (
+        "upload_mp_routing",
+        "upload_line_policy",
+        "upload_emp_tenure",
         "manage_4m_deviations",
         "manage_manpower_actions",
         "view_mis_dashboard",
@@ -144,6 +157,21 @@ GROUP_PERMISSION_SPECS: Dict[str, Tuple[str, ...]] = {
     "Team_Leader": (
         "view_mis_dashboard",
         "manage_4m_deviations",
+    ),
+    "HR_Team": (
+        "view_mis_dashboard",
+        "upload_bio_direct",
+        "upload_bio_contract",
+        "manage_manpower_actions",
+    ),
+    "Procurement_Team": (
+        "view_mis_dashboard",
+        "upload_crm",
+        "upload_rmpm",
+        "upload_mb52",
+        "upload_rm_master",
+        "upload_bom_master",
+        "upload_open_po_git",
     ),
 }
 
@@ -264,6 +292,10 @@ def get_or_infer_user_scope(user: Any) -> MisUserScope:
         role, mf = "SHIFT_SUPERVISOR", "ALL"
     elif has_suffix("team_leader"):
         role, mf = "TEAM_LEADER", "ALL"
+    elif has_suffix("hr_team"):
+        role, mf = "HR_TEAM", "ALL"
+    elif has_suffix("procurement_team"):
+        role, mf = "PROCUREMENT_TEAM", "ALL"
     elif has_suffix("mf1_supervisor"):
         role, mf = "PRODUCTION_COORDINATOR", "MF1"
     elif has_suffix("mf2_supervisor"):
@@ -383,6 +415,8 @@ def ensure_default_role_accounts() -> None:
     accounts.append(("shift_supervisor", "Plant Shift Supervisor", "SHIFT_SUPERVISOR", "ALL"))
     for code, name in mfs:
         accounts.append((f"tl_{code}", f"{name} Team Leader", "TEAM_LEADER", name))
+    accounts.append(("hr_team", "HR Team Member", "HR_TEAM", "ALL"))
+    accounts.append(("procurement_team", "Purchase & Procurement Team", "PROCUREMENT_TEAM", "ALL"))
 
     with transaction.atomic():
         for uname, fname, role, mf in accounts:
@@ -414,6 +448,8 @@ def list_login_dropdown_users() -> List[Dict[str, Any]]:
         "PRODUCTION_COORDINATOR": 6,
         "SHIFT_SUPERVISOR": 7,
         "TEAM_LEADER": 8,
+        "HR_TEAM": 9,
+        "PROCUREMENT_TEAM": 10,
     }
     scopes = list(
         MisUserScope.objects.select_related("user").filter(user__is_active=True)
@@ -533,6 +569,8 @@ def bootstrap_first_run_admin(
                 ("op_head", "Operation Head", "OPERATION_HEAD", "ALL"),
                 ("planner", "Production Planner", "PRODUCTION_PLANNER", "ALL"),
                 ("shift_supervisor", "Plant Shift Supervisor", "SHIFT_SUPERVISOR", "ALL"),
+                ("hr_team", "HR Team Member", "HR_TEAM", "ALL"),
+                ("procurement_team", "Purchase & Procurement Team", "PROCUREMENT_TEAM", "ALL"),
             ]
             for code, name in mfs:
                 to_seed.append((f"tl_{code}", f"{name} Team Leader", "TEAM_LEADER", name))

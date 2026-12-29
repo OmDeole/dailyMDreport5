@@ -10,6 +10,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from .biometric import format_minutes_as_hhmm
 from .constants import (
     MANPOWER_UNIT_TO_SLOT,
     MONTH_NAMES,
@@ -39,9 +40,11 @@ class DatasetSpec:
     is_folder: bool = False
     is_multi_sheet: bool = False
     sheets: Tuple[str, ...] = ()
+    upload_only: bool = False
 
 
 DATASET_SPECS: Tuple[DatasetSpec, ...] = (
+    # MASTER DATA
     DatasetSpec(
         id="master", code="U4", title="Part Master", file_name="Master.xlsx",
         category="MASTER", frequency_label="Master Data",
@@ -49,6 +52,7 @@ DATASET_SPECS: Tuple[DatasetSpec, ...] = (
         slot="master", allowed_roles=("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_PLANNER"),
         rel_dest="Master.xlsx",
     ),
+    # MONTHLY DATA (Editable anytime when figures change)
     DatasetSpec(
         id="calendar", code="U1", title="Working Calendar", file_name="Calendar.xlsx",
         category="MONTHLY", frequency_label="Monthly once (Editable)", editable_monthly_note=True,
@@ -60,7 +64,7 @@ DATASET_SPECS: Tuple[DatasetSpec, ...] = (
         id="crm", code="U2", title="CRM Weekly Plan", file_name="CRM.xlsx",
         category="MONTHLY", frequency_label="Monthly once (Editable)", editable_monthly_note=True,
         description="Line-wise weekly Plan & Act quantities (WK01–WK05) feeding CRM rollover.",
-        slot="crm", allowed_roles=("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_PLANNER"),
+        slot="crm", allowed_roles=("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_PLANNER", "PROCUREMENT_TEAM"),
         rel_dest="CRM.xlsx", is_multi_sheet=True,
     ),
     DatasetSpec(
@@ -78,27 +82,14 @@ DATASET_SPECS: Tuple[DatasetSpec, ...] = (
         rel_dest="Price.xlsx",
     ),
     DatasetSpec(
-        id="exchange", code="U8", title="Exchange Rates", file_name="Exchange Rate.xlsx",
-        category="MONTHLY", frequency_label="Monthly once (Editable)", editable_monthly_note=True,
-        description="Currency exchange rates to INR (e.g. EUR, USD).",
-        slot="exchange", allowed_roles=("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_PLANNER"),
-        rel_dest="Exchange Rate.xlsx",
-    ),
-    DatasetSpec(
         id="rmpm", code="U10", title="Critical RMPM Input", file_name="Critical_RMPM_Input.xlsx",
         category="MONTHLY", frequency_label="Monthly once (Editable)", editable_monthly_note=True,
         description="Critical parts, supplier schedules, Hyundai stock & Solean stock monitoring sheets.",
-        slot="rmpm", allowed_roles=("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_PLANNER"),
+        slot="rmpm", allowed_roles=("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_PLANNER", "PROCUREMENT_TEAM"),
         rel_dest="Critical_RMPM_Input.xlsx", is_multi_sheet=True,
         sheets=("Daily_Plan", "Additional_Critical_Parts", "Hyundai_Stock", "Solean_Stock"),
     ),
-    DatasetSpec(
-        id="manpower_req", code="U11", title="Manpower Requirement", file_name="Manpower Requirement.xlsx",
-        category="MONTHLY", frequency_label="Monthly once (Editable)", editable_monthly_note=True,
-        description="Monthly required headcount per Mini Factory.",
-        slot="manpower_req", allowed_roles=("DATA_ADMIN", "PLANT_HEAD"),
-        rel_dest="Manpower Data/Manpower Requirement.xlsx",
-    ),
+    # DAILY DATA
     DatasetSpec(
         id="prod_plan", code="U7", title="Daily Production Plan", file_name="Production Plan.xlsx",
         category="DAILY", frequency_label="Daily",
@@ -117,36 +108,79 @@ DATASET_SPECS: Tuple[DatasetSpec, ...] = (
         id="mb52", code="U9", title="MB52 Plant Stock", file_name="MB52.xlsx",
         category="DAILY", frequency_label="Daily",
         description="SAP MB52 material stock snapshot (Unrestricted, Quality Insp., Blocked).",
-        slot="mb52", allowed_roles=("DATA_ADMIN", "PLANT_HEAD"),
+        slot="mb52", allowed_roles=("DATA_ADMIN", "PLANT_HEAD", "PROCUREMENT_TEAM"),
         rel_dest="MB52.xlsx",
     ),
     DatasetSpec(
-        id="mp_mf1", code="U13", title="MF1 Attendance", file_name="Manpower Data/MF1/*",
-        category="DAILY", frequency_label="Daily",
-        description="Daily attendance register for Mini Factory 1 (Shift 1/2/3, A = Absent, WO = Weekly Off, L = Leave).",
-        slot="manpower_mf1", allowed_roles=("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_COORDINATOR"),
-        mf_scope="MF1", rel_dest="Manpower Data/MF1", is_folder=True,
+        id="bio_direct", code="U17", title="Biometric Attendance (Direct)", file_name="DailyAttendance.xls / .xlsx",
+        category="DAILY", frequency_label="Daily (Excel Upload)",
+        description="Punching-machine daily attendance export for On-Roll / Direct employees. Mini Factory is mapped from Line Manager below. Restricted to Plant Head, Data Admin, and HR Team Member.",
+        slot="bio_direct", allowed_roles=("DATA_ADMIN", "PLANT_HEAD", "HR_TEAM"),
+        rel_dest="Manpower Data/Biometric/DailyAttendance.xlsx",
+        upload_only=True,
     ),
     DatasetSpec(
-        id="mp_mf2", code="U14", title="MF2 Attendance", file_name="Manpower Data/MF2/*",
-        category="DAILY", frequency_label="Daily",
-        description="Daily attendance register for Mini Factory 2 (Shift 1/2/3, A = Absent, WO = Weekly Off, L = Leave).",
-        slot="manpower_mf2", allowed_roles=("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_COORDINATOR"),
-        mf_scope="MF2", rel_dest="Manpower Data/MF2", is_folder=True,
+        id="bio_contract", code="U18", title="Biometric Attendance (Contract / CLMS)", file_name="DailyAttendanceForCLMS.xlsx",
+        category="DAILY", frequency_label="Daily (Excel Upload)",
+        description="CLMS contractor attendance export (34 columns, first 2 rows ignored automatically). Mini Factory is mapped from CostCentre. Restricted to Plant Head, Data Admin, and HR Team Member.",
+        slot="bio_contract", allowed_roles=("DATA_ADMIN", "PLANT_HEAD", "HR_TEAM"),
+        rel_dest="Manpower Data/Biometric/DailyAttendanceForCLMS.xlsx",
+        upload_only=True,
+    ),
+    # v43: Proactive Inventory Control Tower & Automated Manpower Calc Masters (Optional, upload-only)
+    DatasetSpec(
+        id="rm_master", code="U19", title="RM / PM Part Master (v43)", file_name="RM_Part_Master.xlsx",
+        category="MASTER", frequency_label="Master Data (Optional)",
+        description="RM/PM master for Inventory Control Tower (Supplier, Planner, Origin, ABC, Capacity, MOQ, Safety Days, Alternate P/N).",
+        slot="rm_master", allowed_roles=("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_PLANNER", "PROCUREMENT_TEAM"),
+        rel_dest="RM_Part_Master.xlsx",
+        upload_only=True,
     ),
     DatasetSpec(
-        id="mp_mf3", code="U15", title="MF3 Attendance", file_name="Manpower Data/MF3/*",
-        category="DAILY", frequency_label="Daily",
-        description="Daily attendance register for Mini Factory 3 (Shift 1/2/3, A = Absent, WO = Weekly Off, L = Leave).",
-        slot="manpower_mf3", allowed_roles=("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_COORDINATOR"),
-        mf_scope="MF3", rel_dest="Manpower Data/MF3", is_folder=True,
+        id="bom_master", code="U20", title="BOM Master (FG-to-RM Links)", file_name="BOM_Master.xlsx",
+        category="MASTER", frequency_label="Master Data (Optional)",
+        description="Pure FG-to-RM BOM explosion links (all 3-month demand comes strictly from Demand.xlsx).",
+        slot="bom_master", allowed_roles=("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_PLANNER", "PROCUREMENT_TEAM"),
+        rel_dest="BOM_Master.xlsx",
+        sheets=("BOM_Master",),
+        upload_only=True,
     ),
     DatasetSpec(
-        id="mp_mc", code="U16", title="Machining Attendance", file_name="Manpower Data/Machining/*",
-        category="DAILY", frequency_label="Daily",
-        description="Daily attendance register for Machining unit (Shift 1/2/3, A = Absent, WO = Weekly Off, L = Leave).",
-        slot="manpower_machining", allowed_roles=("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_COORDINATOR"),
-        mf_scope="Machining", rel_dest="Manpower Data/Machining", is_folder=True,
+        id="open_po_git", code="U21", title="Open PO / Goods in Transit (v43)", file_name="Open_PO_GIT.xlsx",
+        category="DAILY", frequency_label="Daily / Optional",
+        description="Open PO / Import DSR / Goods in Transit quantities with ETA dates for Inventory Control Tower.",
+        slot="open_po_git", allowed_roles=("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_PLANNER", "PROCUREMENT_TEAM"),
+        rel_dest="Open_PO_GIT.xlsx",
+        upload_only=True,
+    ),
+    DatasetSpec(
+        id="mp_routing", code="U22", title="Manpower Routing Master", file_name="Manpower_Routing_Master.xlsx",
+        category="MASTER", frequency_label="Master Data (Optional)",
+        description="Part-level line routing, Cycle Time, FST, OEE targets & Active_Flag (all 3-month demand comes strictly from Demand.xlsx).",
+        slot="mp_routing", allowed_roles=("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_PLANNER", "MF_MANAGER"),
+        rel_dest="Manpower_Routing_Master.xlsx",
+        sheets=("Part_Routing_Master",),
+        upload_only=True,
+    ),
+    DatasetSpec(
+        id="line_policy", code="U23", title="Line Capacity & Policy", file_name="Line_Capacity_Policy.xlsx",
+        category="MASTER", frequency_label="Master Data (Optional)",
+        description="2-sheet policy workbook (Lines, MF_Policy) for Automated Manpower Calc & O.T. ARF (3-month horizon comes from Demand.xlsx -> Horizon_Config).",
+        slot="line_policy", allowed_roles=("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_PLANNER", "MF_MANAGER"),
+        rel_dest="Line_Capacity_Policy.xlsx",
+        is_multi_sheet=True,
+        sheets=("Lines", "MF_Policy"),
+        upload_only=True,
+    ),
+    DatasetSpec(
+        id="emp_tenure", code="U24", title="Employee Master (Available HC & Skill-Mix)", file_name="Employee_Master.xlsx",
+        category="MONTHLY", frequency_label="Monthly / Single Source",
+        description="Single source of truth for Available HC (Status=Active & Include_In_Shopfloor_HC=Yes) and Tenure Skill-Mix (A >365d, B 180-365d, C <180d).",
+        slot="emp_tenure", allowed_roles=("DATA_ADMIN", "PLANT_HEAD", "PRODUCTION_PLANNER", "MF_MANAGER"),
+        rel_dest="Employee_Master.xlsx",
+        is_multi_sheet=True,
+        sheets=("Employee_Master", "Instructions"),
+        upload_only=True,
     ),
 )
 
@@ -270,7 +304,7 @@ def can_actor_edit_dataset(
     *,
     is_open_mode: bool = False,
 ) -> bool:
-    """Enforce RBAC Documentation §5 (15 Controlled Datasets) + monolith per-slot upload perms."""
+    """Enforce v43 17-dataset RBAC matrix + monolith per-slot upload perms."""
     spec = get_dataset_spec(dataset_id)
     if not spec:
         return False
@@ -280,23 +314,25 @@ def can_actor_edit_dataset(
         return True
 
     role = str((safe_user or {}).get("role") or "").upper()
-    # Data Admin and Plant Head have full access to all 15 datasets
+    # Data Admin and Plant Head have full access to all controlled datasets
     if role in ("DATA_ADMIN", "PLANT_HEAD"):
         return True
 
-    # Strictly blocked plant roles per RBAC PDF §5
-    if role in ("OPERATION_HEAD", "MF_MANAGER", "SHIFT_SUPERVISOR", "TEAM_LEADER"):
+    # Strictly blocked plant roles for Data Hub uploads/edits
+    if role in ("OPERATION_HEAD", "SHIFT_SUPERVISOR", "TEAM_LEADER"):
         return False
 
     slot_spec = SLOT_MAP.get(spec.slot)
 
-    # Production Planner: strictly U1-U4, U6-U8, U10 (NO MB51, MB52, Manpower Req, Attendance)
-    if role == "PRODUCTION_PLANNER":
+    # Plant roles mapped explicitly in DATASET_SPECS
+    if role in ("PRODUCTION_PLANNER", "HR_TEAM", "PROCUREMENT_TEAM", "MF_MANAGER"):
         return role in spec.allowed_roles
 
-    # Production Coordinator: own MF attendance (U13-U16) + any direct monolith Django perm grant
+    # Production Coordinator: allowed datasets (with MF scope) + any direct monolith Django perm grant
     if role == "PRODUCTION_COORDINATOR":
-        if spec.mf_scope and mf_matches(str((safe_user or {}).get("assigned_mf") or "ALL"), spec.mf_scope):
+        if role in spec.allowed_roles:
+            if spec.mf_scope:
+                return mf_matches(str((safe_user or {}).get("assigned_mf") or "ALL"), spec.mf_scope)
             return True
         if user_obj is not None and slot_spec and user_obj.has_perm(f"executive_mis.{slot_spec.perm_codename}"):
             return True
@@ -337,6 +373,9 @@ def read_dataset_from_bundle(
     *,
     db_plan_rows: Sequence[Dict[str, Any]] = (),
     requested_sheet: Optional[str] = None,
+    biometric_rows: Optional[Sequence[Dict[str, Any]]] = None,
+    line_manager_map: Optional[Sequence[Dict[str, Any]]] = None,
+    discovered_line_managers: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     safe_ym = normalize_period_ym(period_ym)
     spec = get_dataset_spec(dataset_id)
@@ -698,6 +737,168 @@ def read_dataset_from_bundle(
                 "Blocked": to_float(r[3] if len(r) > 3 else 0),
             })
 
+    elif spec.id in ("bio_direct", "bio_contract"):
+        src = "CONTRACT" if spec.id == "bio_contract" else "DIRECT"
+        recs = list(biometric_rows or [])
+        included_count = sum(1 for r in recs if int(r.get("is_blue_collar", 0)) == 1)
+        excluded_count = len(recs) - included_count
+        lm_map = list(line_manager_map or [])
+        disc_lms = list(discovered_line_managers or [])
+        unmapped_lms = [x["line_manager_name"] for x in disc_lms if not x.get("mapped_mf")]
+        extra_meta = {
+            "source_type": src,
+            "includedCount": included_count,
+            "excludedCount": excluded_count,
+            "uploadOnly": True,
+            "line_manager_map": lm_map,
+            "discovered_line_managers": disc_lms,
+            "unmapped_line_managers": unmapped_lms,
+        }
+        if src == "CONTRACT":
+            columns = [
+                {"key": "Date", "label": "Date", "type": "text"},
+                {"key": "Emp No", "label": "EmpNo", "type": "text"},
+                {"key": "Name", "label": "Name", "type": "text"},
+                {"key": "Contractor", "label": "Contractor", "type": "text"},
+                {"key": "CostCentre", "label": "CostCentre", "type": "text"},
+                {"key": "MF", "label": "Mapped MF", "type": "text"},
+                {"key": "Skill", "label": "Skill Type", "type": "text"},
+                {"key": "Shift", "label": "Shift Code", "type": "text"},
+                {"key": "IN", "label": "IN", "type": "text"},
+                {"key": "OUT", "label": "OUT", "type": "text"},
+                {"key": "Net Hrs", "label": "Net Hrs", "type": "text"},
+                {"key": "LWD", "label": "Last Working Date", "type": "text"},
+                {"key": "Status", "label": "Status", "type": "text"},
+                {"key": "Eq", "label": "Shift Eq", "type": "number"},
+                {"key": "Filter", "label": "Blue-Collar", "type": "text"},
+            ]
+            rows = [
+                {
+                    "Date": r.get("attendance_date", ""),
+                    "Emp No": r.get("emp_no", ""),
+                    "Name": r.get("name", ""),
+                    "Contractor": r.get("contractor_name") or "--",
+                    "CostCentre": r.get("cost_centre") or "--",
+                    "MF": r.get("mapped_mf") or "Unmapped",
+                    "Skill": r.get("skill_type") or "--",
+                    "Shift": f"{r.get('shift_code') or '--'}{' (12h)' if r.get('is_12h_shift') else ''}",
+                    "IN": r.get("in_time") or "--",
+                    "OUT": r.get("out_time") or "--",
+                    "Net Hrs": format_minutes_as_hhmm(r.get("net_mins")) or "--",
+                    "LWD": r.get("last_working_day") or "--",
+                    "Status": r.get("attendance_status", ""),
+                    "Eq": r.get("shift_equivalent", 0),
+                    "Filter": "Included" if int(r.get("is_blue_collar", 0)) == 1 else f"Excluded ({r.get('exclusion_reason') or 'Filter'})",
+                }
+                for r in recs
+            ]
+        else:
+            columns = [
+                {"key": "Date", "label": "Date", "type": "text"},
+                {"key": "Emp No", "label": "Emp No", "type": "text"},
+                {"key": "Name", "label": "Employee Name", "type": "text"},
+                {"key": "LineManager", "label": "Line Manager", "type": "text"},
+                {"key": "MF", "label": "Mapped MF", "type": "text"},
+                {"key": "Category", "label": "Category", "type": "text"},
+                {"key": "Designation", "label": "Designation", "type": "text"},
+                {"key": "Shift", "label": "Shift Code", "type": "text"},
+                {"key": "IN", "label": "IN", "type": "text"},
+                {"key": "OUT", "label": "OUT", "type": "text"},
+                {"key": "Net Hrs", "label": "Net Hrs", "type": "text"},
+                {"key": "Status", "label": "Status", "type": "text"},
+                {"key": "Eq", "label": "Shift Eq", "type": "number"},
+                {"key": "Filter", "label": "Blue-Collar", "type": "text"},
+            ]
+            rows = [
+                {
+                    "Date": r.get("attendance_date", ""),
+                    "Emp No": r.get("emp_no", ""),
+                    "Name": r.get("name", ""),
+                    "LineManager": r.get("line_manager") or "--",
+                    "MF": r.get("mapped_mf") or "Unmapped",
+                    "Category": r.get("category", ""),
+                    "Designation": r.get("designation", ""),
+                    "Shift": f"{r.get('shift_code') or '--'}{' (12h)' if r.get('is_12h_shift') else ''}",
+                    "IN": r.get("in_time") or "--",
+                    "OUT": r.get("out_time") or "--",
+                    "Net Hrs": format_minutes_as_hhmm(r.get("net_mins")) or "--",
+                    "Status": r.get("attendance_status", ""),
+                    "Eq": r.get("shift_equivalent", 0),
+                    "Filter": "Included" if int(r.get("is_blue_collar", 0)) == 1 else f"Excluded ({r.get('exclusion_reason') or 'Filter'})",
+                }
+                for r in recs
+            ]
+
+    elif spec.id in ("rm_master", "bom_master", "open_po_git", "mp_routing", "line_policy", "emp_tenure"):
+        wb_v43 = bundle.singletons.get(spec.slot)
+        if wb_v43:
+            sheet_names, active_sheet, aoa = _get_wb_sheet(wb_v43, requested_sheet)
+            if aoa:
+                hdr_idx = 0
+                max_filled = -1
+                for i_scan in range(min(10, len(aoa))):
+                    filled = sum(1 for c in (aoa[i_scan] or []) if _clean_s(c) != "")
+                    if filled > max_filled:
+                        max_filled = filled
+                        hdr_idx = i_scan
+                raw_hdr = aoa[hdr_idx] or []
+                seen_hdr: Dict[str, int] = {}
+                col_keys: List[str] = []
+                for c_idx in range(len(raw_hdr)):
+                    base = _clean_s(raw_hdr[c_idx])
+                    if not base:
+                        has_val = any(
+                            c_idx < len(rw) and _clean_s(rw[c_idx]) != ""
+                            for rw in aoa[hdr_idx + 1: min(len(aoa), hdr_idx + 50)]
+                        )
+                        if not has_val:
+                            col_keys.append("")
+                            continue
+                    lbl = base or f"Col_{c_idx + 1}"
+                    cnt = seen_hdr.get(lbl, 0)
+                    seen_hdr[lbl] = cnt + 1
+                    col_keys.append(lbl if cnt == 0 else f"{lbl}_{cnt}")
+                valid_indices = [i for i, k in enumerate(col_keys) if k]
+
+                def _is_date_col(k: str) -> bool:
+                    return bool(re.search(r"\b(date|doj|eta|lwd)\b", re.sub(r"[_-]+", " ", k), re.I))
+
+                def _is_num_col(ci: int, k: str) -> bool:
+                    if _is_date_col(k) or re.search(r"\b(part|emp|po|code|pin|awb|inv)\b", re.sub(r"[_-]+", " ", k), re.I):
+                        return False
+                    sample = [
+                        rw[ci] for rw in aoa[hdr_idx + 1: min(len(aoa), hdr_idx + 25)]
+                        if ci < len(rw) and rw[ci] not in ("", None)
+                    ]
+                    if not sample:
+                        return False
+                    num_cnt = sum(1 for v in sample if isinstance(v, (int, float)) and not isinstance(v, bool))
+                    return (num_cnt / len(sample)) >= 0.7
+
+                columns = [
+                    {
+                        "key": col_keys[ci],
+                        "label": col_keys[ci],
+                        "type": "date" if _is_date_col(col_keys[ci]) else ("number" if _is_num_col(ci, col_keys[ci]) else "text"),
+                    }
+                    for ci in valid_indices
+                ]
+                for rw in aoa[hdr_idx + 1:]:
+                    if not rw or not any(ci < len(rw) and _clean_s(rw[ci]) != "" for ci in valid_indices):
+                        continue
+                    obj = {}
+                    for ci in valid_indices:
+                        k = col_keys[ci]
+                        raw_v = rw[ci] if ci < len(rw) else ""
+                        if _is_date_col(k) and raw_v not in ("", None):
+                            obj[k] = _normalize_date_iso(raw_v) or _clean_s(raw_v)
+                        elif isinstance(raw_v, (int, float)) and not isinstance(raw_v, bool):
+                            obj[k] = round(float(raw_v), 4)
+                        else:
+                            obj[k] = _clean_s(raw_v)
+                    rows.append(obj)
+        extra_meta = {"uploadOnly": True, "readOnlyMaster": True}
+
     elif spec.is_folder and spec.mf_scope:
         wb_att, fname = _find_unit_attendance_in_bundle(bundle, spec.mf_scope, safe_ym)
         extra_meta["fileName"] = fname
@@ -749,6 +950,8 @@ def read_dataset_from_bundle(
         "category": spec.category,
         "frequencyLabel": spec.frequency_label,
         "editableMonthlyNote": bool(spec.editable_monthly_note),
+        "uploadOnly": bool(spec.upload_only),
+        "canEdit": not bool(spec.upload_only),
         "columns": columns,
         "rows": rows,
         "sheetNames": sheet_names,
@@ -772,6 +975,8 @@ def build_dataset_xlsx_bytes(
     spec = get_dataset_spec(dataset_id)
     if not spec:
         raise ValueError(f"Unknown dataset id: {dataset_id}")
+    if spec.upload_only:
+        raise ValueError(f"{spec.title} is updated via Excel upload (.xls / .xlsx) only.")
     rows = list(input_rows or [])
 
     if spec.id == "master":
@@ -1055,11 +1260,27 @@ def build_template_xlsx_bytes(
             ["", "", "Act", 0, 0, 0, 0, 0],
         ]))
     elif spec.id == "demand":
-        plan_label = f"{_format_month_col_label(safe_ym)[:3]} Production plan"
-        aoa = [["Part #", "Products", "Mini Factory", plan_label, "Target 100%"]]
+        m_idx = max(0, min(11, int(safe_ym[5:7]) - 1))
+        aoa = [["Mini Factory", "Part #", "Products", "Customer", "Month_M0_Plan", "Month_M1_Plan", "Month_M2_Plan", "Target 100%"]]
         for p in (master_parts or [sample_part]):
-            aoa.append([p["part"], p["description"], p["mf"], 0, 0])
+            aoa.append([p["mf"], p["part"], p["description"], "", 0, 0, 0, 0])
         sheets.append(("Demand", aoa))
+        sheets.append(("Horizon_Config", [
+            ["Horizon", "Month_Label", "Working_Days", "Shifts_Per_Day"],
+            ["M0", MONTH_NAMES[m_idx], 27, 3],
+            ["M1", MONTH_NAMES[(m_idx + 1) % 12], 25, 3],
+            ["M2", MONTH_NAMES[(m_idx + 2) % 12], 24, 3],
+        ]))
+        sheets.append(("Instructions", [
+            ["Field / Sheet", "Purpose"],
+            ["Sheet 1: Demand", "SINGLE SOURCE OF TRUTH for all 3-month demand (Production Prorata, Inventory BOM Explosion, Manpower Calc & OT ARF)."],
+            ["Mini Factory", "Exact unit name: MF1, MF2, MF3, or Machining."],
+            ["Part #", "Exact FG Part Number (MF1/MF2/MF3) or Casting/Machining Part Number (Machining)."],
+            ["Month_M0_Plan", "Current Month Plan Quantity (Nos)."],
+            ["Month_M1_Plan", "Next Month (M+1) Plan Quantity (Nos)."],
+            ["Month_M2_Plan", "Month +2 (M+2) Plan Quantity (Nos)."],
+            ["Sheet 2: Horizon_Config", "Defines the 3 rolling month labels and working days (M0 auto-syncs with Calendar.xlsx when present)."],
+        ]))
     elif spec.id == "price":
         aoa = [["Part #", "Product name", "Sales price / Unit"]]
         for p in (master_parts or [sample_part]):
@@ -1114,6 +1335,104 @@ def build_template_xlsx_bytes(
         sheets.append(("MB52", [
             ["Material", "Unrestricted", "In Quality Insp.", "Blocked"],
             [sample_part["part"], 500, 50, 0],
+        ]))
+    elif spec.id == "bio_contract":
+        file_name = "DailyAttendanceForCLMS_Template.xlsx"
+        sample_date = f"01-{safe_ym[5:7]}-{safe_ym[:4]}"
+        clms_headers = [
+            "SrNo", "EmpNo", "Name", "Joined On", "Last Working Date", "Location Code", "Location Description",
+            "Contractor Code", "Contractor_Name", "Contract Type", "Contract Ref No", "Skill Type", "Skill Level",
+            "Nature of Work", "Core/Non Core /Allied", "MFG Operation", "Division", "Work Station", "CostCentre",
+            "Designation", "Attendance Date", "Shift Code", "Shift Name", "IN", "OUT", "Break Hrs", "Net Hrs",
+            "Late In", "Early Out", "Overtime", "Comp Off", "Short Hrs", "Punch Source", "Remark",
+        ]
+        sample_row = [
+            1, "C9001", "Sample Contract Worker", sample_date, "", "36", "TAKWE (P6)",
+            "V101", "Apex Manpower Services", "Annual", "CLMS-2026-01", "Skilled", "L2",
+            "Assembly", "Core", "Assembly Line", "Mechatronics", "Station 1", "MF2",
+            "Operator", sample_date, "A1", "(07.30 AM to 07.30 PM)", "07:20", "19:30", "00:00", "12:10",
+            "0:00", "0:00", "0:00", "", "0:00", "Biometric", "Present",
+        ]
+        sheets.append(("CLMS", [
+            ["Daily Attendance Report - CLMS (Contract)"],
+            [f"Period: {safe_ym} (First 2 rows are ignored during import)"],
+            clms_headers,
+            sample_row,
+        ]))
+    elif spec.id == "bio_direct":
+        file_name = "DailyAttendance_Template.xlsx"
+        sample_date = f"01-{safe_ym[5:7]}-{safe_ym[:4]}"
+        bio_headers = [
+            "SrNo", "EmpNo", "Name", "Attendance Date", "Joined On", "Last Working Day",
+            "Category", "Location", "CostCode", "CostCentre", "BusinessArea", "Grade",
+            "Designation", "Line Manager", "Department", "Sub Category Code",
+            "Daily Report", "Monthly Report", "Linewise Report", "Userdefined 10",
+            "Nature of Work", "Shift Code", "Shift Name", "IN", "OUT", "Meal In", "Meal Out",
+            "Break Hrs", "Net Hrs", "Late In", "Early Out", "Meal Late In", "Meal Early Out",
+            "OverTime", "Comp Off", "LV Day", "ODDAY", "Is Punch Regularized", "Short Hrs", "Remark",
+        ]
+        sample_row = [
+            1, "9252", "Sample Operator", sample_date, sample_date, "",
+            "Direct", "36-TAKWE (P6)", "029", "MF2", "Mechatronics", "TOE Trainee Operating Engineer",
+            "Trainee Operating Engineer II", "6107-Ramesh Savant", "Production", "MECHATRONICS",
+            "Trainee", "Trainee", "New Join", "Mechatronics",
+            "", "A1", "(07.30 AM to 07.30 PM)", "07:20", "19:30", "", "",
+            "00:00", "12:10", "0:00", "0:00", "", "",
+            "", "", "", "", "", "0:00", "",
+        ]
+        sheets.append(("DailyAttendance", [bio_headers, sample_row]))
+    elif spec.id == "rm_master":
+        file_name = "RM_Part_Master_Template.xlsx"
+        sheets.append(("RM_Part_Master", [
+            ["RM_Part", "Description", "Supplier", "Mini_Factory", "Line", "Local_Import", "Country_Area", "Mode", "Planner", "MRP_Controller", "ABC_Class", "Coverage_Profile", "Unit_Price", "Monthly_Capacity", "MOQ_Lot_Size", "Safety_Days", "C_Class_Buffer", "Alternate_PN", "Inter_Company", "BS4_Flag", "Last_Remarks"],
+            ["9100401", "Sample Housing Casting", "Apex Foundry", "MF1", "Line 1", "Local", "India", "Road", "R. Sharma", "M01", "A", "Z01", 125.5, 25000, 1000, 5, "No", "", "No", "No", ""],
+        ]))
+    elif spec.id == "bom_master":
+        file_name = "BOM_Master_Template.xlsx"
+        sheets.append(("BOM_Master", [
+            ["FG_Part", "Customer", "Model", "RM_Part", "RM_Description", "Qty_Per_Assy"],
+            [sample_part["part"], "OEM Customer", sample_part["description"], "9100401", "Sample Housing Casting", 1],
+        ]))
+    elif spec.id == "open_po_git":
+        file_name = "Open_PO_GIT_Template.xlsx"
+        sheets.append(("Open_PO_GIT", [
+            ["RM_Part", "Supplier", "PO_Number", "Qty_In_Transit", "ETA_Date", "Mode", "Invoice_AWB", "Remarks"],
+            ["9100401", "Apex Foundry", "PO4500012345", 2000, f"{safe_ym}-20", "Road", "INV-2026-001", ""],
+        ]))
+    elif spec.id == "mp_routing":
+        file_name = "Manpower_Routing_Master_Template.xlsx"
+        sheets.append(("Part_Routing_Master", [
+            ["MF", "Part_Number", "Child_Machining_Part", "Description", "Category", "Customer", "Line_1", "Line_1_CT", "Line_2", "Line_2_CT", "Line_3", "Line_3_CT", "Total_FST_min", "OEE_M0_Pct", "OEE_M1_Pct", "OEE_M2_Pct", "Stage_Details", "FW_FST_min", "Alias_Note", "Active_Flag"],
+            [sample_part["mf"], sample_part["part"], "", sample_part["description"], "EGR / Module", "OEM", sample_part["line"], 0.85, "", 0, "", 0, 8, 84.6, 84.6, 84.6, "PEGR:1.00x7 | 2nd FW:1.00x1", 1, "", "Yes"],
+        ]))
+    elif spec.id == "line_policy":
+        file_name = "Line_Capacity_Policy_Template.xlsx"
+        sheets.append(("Lines", [
+            ["MF", "Line_Name", "Line_Loss_Factor", "Net_Machine_Hrs_Per_Shift", "Shifts_Per_Day", "Female_Eligible_Ops"],
+            [sample_part["mf"], sample_part["line"], 1.18, 7.4, 3, 2],
+        ]))
+        sheets.append(("MF_Policy", [
+            ["MF", "Team_Leaders_Per_Day", "Absenteeism_Pct", "Operator_Hrs_Per_Shift", "IE_Support_M0", "IE_Support_M1", "IE_Support_M2", "QA_Support_HC", "Skill_A_Target_Pct", "Skill_B_Target_Pct", "Skill_C_Target_Pct", "OT_Perm_Ratio_Pct", "OT_Perm_Rate_INR", "OT_Temp_Ratio_Pct", "OT_Temp_Rate_INR"],
+            ["MF1", 4, 12, 7.5, 2, 2, 2, 0, 40, 30, 30, 40, 268, 60, 145],
+            ["MF2", 8, 12, 7.5, 4, 3, 3, 1, 40, 30, 30, 40, 268, 60, 145],
+            ["MF3", 6, 12, 7.5, 1, 1, 1, 0, 40, 30, 30, 40, 268, 60, 145],
+            ["Machining", 4, 12, 7.5, 1, 1, 1, 0, 70, 10, 20, 40, 268, 60, 145],
+        ]))
+    elif spec.id == "emp_tenure":
+        file_name = "Employee_Master_Template.xlsx"
+        sheets.append(("Employee_Master", [
+            ["Emp_No", "Employee_Name", "Department", "Category", "Contractor_Name", "DOJ", "Gender", "Include_In_Shopfloor_HC", "Status", "Location", "Remarks"],
+            ["6023", "Sample Operator", "MF1", "Blue Collar", "Blue Collar", "2021-02-17", "Male", "Yes", "Active", "", ""],
+            ["698", "Sample Staff", "Shared", "White Collar", "White Collar", "2021-02-17", "Male", "No", "Active", "", ""],
+        ]))
+        sheets.append(("Instructions", [
+            ["Column", "Rule"],
+            ["Emp_No / Employee_Name", "Unique employee code and full name. One row per employee."],
+            ["Department", "Must be exact: MF1, MF2, MF3, Machining (or Shared / Warehouse for non-shopfloor staff)."],
+            ["Category", "Blue Collar, Trainee, Contract, or White Collar."],
+            ["DOJ", "Date of Joining (YYYY-MM-DD). Auto-calculates Tenure Skill Band: A (>365 days), B (180-365 days), C (<180 days)."],
+            ["Include_In_Shopfloor_HC", "Set Yes to count in Available HC for MF1/MF2/MF3/Machining. Set No for Shared/White Collar/Excluded staff."],
+            ["Status", "Only Active rows are counted in Available HC and Skill-Mix. Change to Left or Inactive on exit."],
         ]))
     elif spec.is_folder and spec.mf_scope:
         days = _all_days_in_month(safe_ym)

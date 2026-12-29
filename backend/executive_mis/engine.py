@@ -10,7 +10,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone as dt_timezone
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .constants import (
     EXECUTIVE_VIEWER_ROLE,
@@ -22,6 +22,7 @@ from .constants import (
     shift_matches,
 )
 from .excel_io import parse_excel_date_to_iso
+from .v43_engine import build_inventory_control_payload, build_manpower_calc_payload
 
 INVALID_MF_NAMES = frozenset({
     "", "NAN", "NONE", "NULL", "UNMAPPED", "UNMAPPED MF", "UNASSIGNED",
@@ -1977,14 +1978,67 @@ def build_manpower_payload(
 # ==============================================================================
 # UNIFIED BUILD_STRICT_DATA (PURE IN-MEMORY)
 # ==============================================================================
+def _empty_biometric_summary() -> Dict[str, Any]:
+    return {
+        "available": False,
+        "dates": [],
+        "latest_date": "",
+        "by_date": {},
+        "chronic_count": 0,
+    }
+
+
+def _empty_inventory_payload(esc_list: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
+    return {
+        "available": False,
+        "missing_files": [],
+        "rm_master_file": "",
+        "bom_master_file": "",
+        "git_file": "",
+        "mb52_meta": {"available": False, "has_sloc": False, "file": "", "parts_count": 0},
+        "has_git": False,
+        "rm_parts": [],
+        "fg_catalog": [],
+        "bom_links": [],
+        "fg_daily_act": {},
+        "rm_daily_rec": {},
+        "mb52_stock": {},
+        "git_map": {},
+        "escalations": list(esc_list or []),
+    }
+
+
+def _empty_mp_calc_payload() -> Dict[str, Any]:
+    return {
+        "available": False,
+        "missing_files": [],
+        "routing_file": "",
+        "policy_file": "",
+        "emp_file": "",
+        "months": [],
+        "mf_policies": [],
+        "lines": [],
+        "routings": [],
+        "employees": [],
+        "unmapped_demand": [],
+        "auto_req_by_month": {},
+    }
+
+
 def build_strict_data(
     bundle: WorkbookBundle,
     *,
     period_ym: str,
     deviations: Sequence[Dict[str, Any]] = (),
+    report_day_deviations: Optional[Sequence[Dict[str, Any]]] = None,
+    mf_4m_deviations: Optional[Sequence[Dict[str, Any]]] = None,
     today_escalations: Sequence[Dict[str, Any]] = (),
+    inv_escalations: Sequence[Dict[str, Any]] = (),
     callouts: Sequence[Dict[str, Any]] = (),
     manpower_actions: Optional[Dict[str, Dict[str, str]]] = None,
+    price_overrides: Optional[Dict[str, Dict[str, Any]]] = None,
+    biometric_summary: Optional[Dict[str, Any]] = None,
+    plan_revision: Optional[Dict[str, Any]] = None,
     db_plan_rows: Sequence[Dict[str, Any]] = (),
     team_leader_actuals: Sequence[Dict[str, Any]] = (),
     workflow_audit_log: Sequence[Dict[str, Any]] = (),
@@ -1994,6 +2048,8 @@ def build_strict_data(
     default_ref_date_setting: str = "",
 ) -> Dict[str, Any]:
     manpower_actions_map = dict(manpower_actions or {})
+    price_overrides_map = dict(price_overrides or {})
+    bio_summary_val = biometric_summary if biometric_summary is not None else _empty_biometric_summary()
     wb_plan = bundle.singletons.get("prod_plan")
     wb_demand = bundle.singletons.get("demand")
     wb_mb51 = bundle.singletons.get("mb51")
@@ -2007,8 +2063,26 @@ def build_strict_data(
     merged_plan_rows = merge_production_plan_rows(wb_plan, db_plan_rows)
     tl_actuals_list = list(team_leader_actuals or [])
     audit_log_list = list(workflow_audit_log or [])
-    filtered_devs = [d for d in (deviations or []) if is_valid_mf(d.get("Mini Factory"))]
+    if report_day_deviations is not None or mf_4m_deviations is not None:
+        rep_devs = [d for d in (report_day_deviations or []) if is_valid_mf(d.get("Mini Factory"))]
+        mf_devs = [d for d in (mf_4m_deviations or []) if is_valid_mf(d.get("Mini Factory"))]
+        filtered_devs = sorted(
+            rep_devs + mf_devs,
+            key=lambda d: str(d.get("Updated At") or ""),
+            reverse=True,
+        )
+    else:
+        filtered_devs = [d for d in (deviations or []) if is_valid_mf(d.get("Mini Factory"))]
+        rep_devs = [
+            d for d in filtered_devs
+            if str(d.get("Deviation_Type") or "").upper() != "MF_4M"
+        ]
+        mf_devs = [
+            d for d in filtered_devs
+            if str(d.get("Deviation_Type") or "").upper() == "MF_4M"
+        ]
     today_esc_list = list(today_escalations or [])
+    inv_esc_list = list(inv_escalations or [])
     callouts_list = list(callouts or [])
 
     missing_core_files: List[str] = []
@@ -2036,6 +2110,12 @@ def build_strict_data(
             bundle, period_ym, manpower_actions_map, cal_records, fallback_date
         )
         rmpm_payload = build_critical_rmpm_payload(wb_rmpm, wb_mb52, [], fallback_date)
+        inv_payload = build_inventory_control_payload(
+            bundle.singletons, [], {}, {}, {}, inv_escalations=inv_esc_list, demand_3mo=None
+        )
+        mp_calc_payload = build_manpower_calc_payload(
+            bundle.singletons, period_ym, {}, {}, {}, total_working_days, fallback_date, demand_3mo=None
+        )
         day_start_min = int(tz_cfg.get("shift_day_start_min", DEFAULT_SHIFT_DAY_START_MIN))
         return {
             "meta": {
@@ -2064,11 +2144,14 @@ def build_strict_data(
                 "missing_required_files": list(missing_core_files),
                 "db_summary": db_summary or {},
                 "periods": list(periods or []),
+                "plan_revision": plan_revision,
             },
             "products": [],
             "daily_events": [],
             "daily_reconciliation": [],
             "deviations": filtered_devs,
+            "report_day_deviations": rep_devs,
+            "mf_4m_deviations": mf_devs,
             "today_escalations": today_esc_list,
             "callouts": callouts_list,
             "manpower_actions": manpower_actions_map,
@@ -2095,10 +2178,13 @@ def build_strict_data(
                 "calendar_weeks": [],
             },
             "manpower": manpower_payload,
+            "biometric_summary": bio_summary_val,
             "missing_price_exceptions": [],
+            "inventory": inv_payload,
+            "mp_calc": mp_calc_payload,
         }
 
-    # A. Price.xlsx & Master.xlsx
+    # A. Price.xlsx & Master.xlsx (+ inline price overrides)
     p_headers, p_rows = aoa_to_objects(_get_first_sheet_aoa(wb_price), 0)
     c_p_part = find_col(p_headers, ["Part #", "Part Number", "Material Number", "Material", "Product Number"], True, "Price.xlsx")
     c_p_val = find_col(p_headers, ["Sales price / Unit", "Sales price", "Unit Price", "Price", "Rate"], True, "Price.xlsx")
@@ -2116,6 +2202,16 @@ def build_strict_data(
                 nm = clean_str(r.get(c_p_name))
                 if nm:
                     price_desc_map[p] = nm
+
+    # Merge inline price overrides entered directly in the Missing Price Exception report
+    for part_raw, ov in price_overrides_map.items():
+        p_ov = clean_part_no(part_raw)
+        ov_price = to_float((ov or {}).get("unit_price") if isinstance(ov, dict) else ov)
+        ov_name = clean_str((ov or {}).get("product_name")) if isinstance(ov, dict) else ""
+        if p_ov and ov_price > 0:
+            price_map[p_ov] = ov_price
+            if ov_name and p_ov not in price_desc_map:
+                price_desc_map[p_ov] = ov_name
 
     master_map: Dict[str, Dict[str, str]] = {}
     if wb_master:
@@ -2142,18 +2238,24 @@ def build_strict_data(
         if m["desc"] and m["part"] not in mb51_desc_map:
             mb51_desc_map[m["part"]] = m["desc"]
 
-    # D. Demand.xlsx
+    # D. Demand.xlsx (Single Source of Truth for M0 / M1 / M2 + optional Horizon_Config)
     d_headers, d_rows = read_workbook_smart_header(wb_demand, ["Part", "Product", "Plan", "Target"])
     c_d_part = find_col(d_headers, ["Part #", "Part Number", "Material", "Product Number"], True, "Demand.xlsx")
     c_d_prod = find_col(d_headers, ["Products", "Product", "Description", "Product Name"])
     c_d_mf = find_col(d_headers, ["Mini Factory", "Minifactory", "MF"])
+    c_d_cust = find_col(d_headers, ["Customer"])
     c_d_plan = find_col(
         d_headers,
-        ["Dec Production plan", "Nov Production plan", "Production plan", "Production Plan", "Monthly Plan", "Plan"],
+        ["Month_M0_Plan", "Dec Production plan", "Nov Production plan", "Production plan", "Production Plan", "Monthly Plan", "Plan"],
     )
+    c_d_plan_m1 = find_col(d_headers, ["Month_M1_Plan", "Jan Plan", "Next Month Plan"])
+    c_d_plan_m2 = find_col(d_headers, ["Month_M2_Plan", "Feb Plan", "M+2 Plan"])
     c_d_tgt = find_col(d_headers, ["Target 100%", "Target", "100% Target"])
 
     demand_month_map: Dict[str, float] = {}
+    demand_m1_map: Dict[str, float] = {}
+    demand_m2_map: Dict[str, float] = {}
+    demand_meta_3mo: Dict[str, Dict[str, str]] = {}
     demand_desc_map: Dict[str, str] = {}
     demand_mf_map: Dict[str, str] = {}
 
@@ -2166,14 +2268,53 @@ def build_strict_data(
         eff_demand = pl_v if pl_v > 0 else tg_v
         if eff_demand > 0:
             demand_month_map[p] = demand_month_map.get(p, 0.0) + eff_demand
-        if c_d_prod and p not in demand_desc_map:
-            ds = clean_str(r.get(c_d_prod))
-            if ds:
-                demand_desc_map[p] = ds
-        if c_d_mf and p not in demand_mf_map:
-            dmf = clean_str(r.get(c_d_mf))
-            if is_valid_mf(dmf):
-                demand_mf_map[p] = dmf
+        v1 = to_float(r.get(c_d_plan_m1)) if c_d_plan_m1 else 0.0
+        v2 = to_float(r.get(c_d_plan_m2)) if c_d_plan_m2 else 0.0
+        if v1 > 0:
+            demand_m1_map[p] = demand_m1_map.get(p, 0.0) + v1
+        if v2 > 0:
+            demand_m2_map[p] = demand_m2_map.get(p, 0.0) + v2
+        ds = clean_str(r.get(c_d_prod)) if c_d_prod else ""
+        dmf = clean_str(r.get(c_d_mf)) if c_d_mf else ""
+        dcu = clean_str(r.get(c_d_cust)) if c_d_cust else ""
+        if c_d_prod and p not in demand_desc_map and ds:
+            demand_desc_map[p] = ds
+        if c_d_mf and p not in demand_mf_map and is_valid_mf(dmf):
+            demand_mf_map[p] = dmf
+        if p not in demand_meta_3mo:
+            demand_meta_3mo[p] = {"mf": dmf, "desc": ds or p, "customer": dcu}
+
+    demand_months_cfg: List[Dict[str, Any]] = []
+    has_demand_horizon_sheet = False
+    d_sheet_names = (wb_demand or {}).get("SheetNames") or []
+    d_sheets = (wb_demand or {}).get("Sheets") or {}
+    sh_hz = next(
+        (s for s in d_sheet_names if "horizon" in s.lower() or "month" in s.lower()),
+        None,
+    )
+    if sh_hz and sh_hz in d_sheets:
+        _, hz_rows = aoa_to_objects(d_sheets.get(sh_hz) or [], 0)
+        if len(hz_rows) >= 3:
+            has_demand_horizon_sheet = True
+            default_lbls = ("Dec", "Jan", "Feb")
+            default_wds = (27, 25, 24)
+            for idx_h in range(3):
+                hr = hz_rows[idx_h]
+                demand_months_cfg.append({
+                    "horizon": clean_str(hr.get("Horizon")) or f"M{idx_h}",
+                    "label": clean_str(hr.get("Month_Label")) or default_lbls[idx_h],
+                    "wd": max(1, int(round(to_float(hr.get("Working_Days")) or default_wds[idx_h]))),
+                    "shifts_day": max(1, int(round(to_float(hr.get("Shifts_Per_Day")) or 3))),
+                })
+
+    demand_3mo = {
+        "m0": demand_month_map,
+        "m1": demand_m1_map,
+        "m2": demand_m2_map,
+        "meta": demand_meta_3mo,
+        "months": demand_months_cfg,
+        "has_multi_month": bool(c_d_plan_m1 or c_d_plan_m2 or has_demand_horizon_sheet),
+    }
 
     # E. Production Plan
     plan_part_map: Dict[str, Dict[str, Any]] = {}
@@ -2612,6 +2753,25 @@ def build_strict_data(
     manpower_payload = build_manpower_payload(
         bundle, period_ym, manpower_actions_map, cal_records, default_ref_date
     )
+    inv_payload = build_inventory_control_payload(
+        bundle.singletons,
+        mb51_rows,
+        demand_month_map,
+        price_map,
+        master_map,
+        inv_escalations=inv_esc_list,
+        demand_3mo=demand_3mo,
+    )
+    mp_calc_payload = build_manpower_calc_payload(
+        bundle.singletons,
+        period_ym,
+        demand_month_map,
+        price_map,
+        master_map,
+        total_working_days,
+        default_ref_date,
+        demand_3mo=demand_3mo,
+    )
     all_lines = sorted(
         {p["line"] for p in product_catalog if p.get("line")}
         | {w["line"] for w in week_part_rows if w.get("line")}
@@ -2636,11 +2796,14 @@ def build_strict_data(
             "missing_required_files": [],
             "db_summary": db_summary or {},
             "periods": list(periods or []),
+            "plan_revision": plan_revision,
         },
         "products": product_catalog,
         "daily_events": daily_part_events,
         "daily_reconciliation": daily_reconciliation,
         "deviations": filtered_devs,
+        "report_day_deviations": rep_devs,
+        "mf_4m_deviations": mf_devs,
         "today_escalations": today_esc_list,
         "callouts": callouts_list,
         "manpower_actions": manpower_actions_map,
@@ -2667,31 +2830,29 @@ def build_strict_data(
             "calendar_weeks": calendar_weeks_rows,
         },
         "manpower": manpower_payload,
+        "biometric_summary": bio_summary_val,
         "missing_price_exceptions": missing_price_exceptions,
+        "inventory": inv_payload,
+        "mp_calc": mp_calc_payload,
     }
 
 
 # ==============================================================================
-# ROLE-SCOPED PAYLOAD PROJECTION (RBAC SPEC PDF §6 — 8 SYSTEM ROLES)
+# ROLE-SCOPED PAYLOAD PROJECTION (10 SYSTEM ROLES — v43)
 # ==============================================================================
 def build_scoped_data_for_user(
     full_payload: Dict[str, Any],
     safe_user: Optional[Dict[str, Any]],
+    *,
+    biometric_summary_provider: Optional[Callable[[Optional[str]], Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     if not safe_user:
         return full_payload
 
     role = str(safe_user.get("role") or "").upper()
-    # Plant Head & Data Admin: Full plant-wide payload including Missing Price exceptions
+    # Plant Head & Data Admin: Full plant-wide payload including Biometric, MP Calc, Missing Price
     if role in ("DATA_ADMIN", "PLANT_HEAD"):
         return full_payload
-
-    # Operation Head & Executive Viewer: Plant-wide scope with Missing Price stripped/emptied
-    if role in ("OPERATION_HEAD", EXECUTIVE_VIEWER_ROLE):
-        return {
-            **full_payload,
-            "missing_price_exceptions": [],
-        }
 
     assigned_mf = str(safe_user.get("assigned_mf") or "ALL")
     assigned_shift = str(safe_user.get("assigned_shift") or "ALL")
@@ -2744,24 +2905,46 @@ def build_scoped_data_for_user(
         "requirements_by_month": {},
         "working_days_by_month": {},
     }
+    empty_bio = _empty_biometric_summary()
+    empty_inv = _empty_inventory_payload()
+    empty_mp_calc = _empty_mp_calc_payload()
 
-    # 1. TEAM LEADER: Assigned MF & Shift's products, planner rows, shift actuals, and deviations.
-    # Daily Exec, RMPM, CRM, Manpower, Callouts, Workflow Audit, Today Escalations, and Missing Price are stripped.
+    def _get_bio_summary(mf_scope: Optional[str] = None) -> Dict[str, Any]:
+        if biometric_summary_provider is not None:
+            try:
+                return biometric_summary_provider(mf_scope)
+            except Exception:
+                return empty_bio
+        return full_payload.get("biometric_summary") or empty_bio
+
+    # Operation Head & Executive Viewer: Plant-wide executive visibility
+    # (Biometric, Manpower Calc & Missing Price restricted to Data Admin & Plant Head)
+    if role in ("OPERATION_HEAD", EXECUTIVE_VIEWER_ROLE):
+        return {
+            **full_payload,
+            "biometric_summary": empty_bio,
+            "mp_calc": empty_mp_calc,
+            "missing_price_exceptions": [],
+        }
+
+    # 1. TEAM LEADER: Assigned MF & Shift — Team Leader Shift Entry ONLY
     if role == "TEAM_LEADER":
         scoped_products = [
             p for p in (full_payload.get("products") or [])
             if mf_matches(assigned_mf, p.get("mf", ""))
         ]
+        dev_pred = lambda d: (
+            mf_matches(assigned_mf, d.get("Mini Factory", ""))
+            and (not d.get("Shift") or d.get("Shift") == "ALL" or shift_matches(assigned_shift, d.get("Shift", "")))
+        )
         return {
             "meta": {**meta, "minifactories": [assigned_mf]},
             "products": scoped_products,
             "daily_events": [],
             "daily_reconciliation": [],
-            "deviations": [
-                d for d in (full_payload.get("deviations") or [])
-                if mf_matches(assigned_mf, d.get("Mini Factory", ""))
-                and (not d.get("Shift") or d.get("Shift") == "ALL" or shift_matches(assigned_shift, d.get("Shift", "")))
-            ],
+            "deviations": [d for d in (full_payload.get("deviations") or []) if dev_pred(d)],
+            "report_day_deviations": [d for d in (full_payload.get("report_day_deviations") or []) if dev_pred(d)],
+            "mf_4m_deviations": [d for d in (full_payload.get("mf_4m_deviations") or []) if dev_pred(d)],
             "today_escalations": [],
             "callouts": [],
             "manpower_actions": {},
@@ -2779,18 +2962,20 @@ def build_scoped_data_for_user(
             "crm": empty_crm,
             "daily_exec": empty_daily_exec,
             "manpower": empty_manpower,
+            "biometric_summary": empty_bio,
             "missing_price_exceptions": [],
+            "inventory": empty_inv,
+            "mp_calc": empty_mp_calc,
         }
 
-    # 2. SHIFT SUPERVISOR: Plant-wide scope, but shift actuals, deviations, and audit logs
-    # are filtered to their assigned Shift. RMPM, CRM, and Missing Price are stripped/emptied.
+    # 2. SHIFT SUPERVISOR: Plant-wide — shift-filtered actuals/devs/audit; no RMPM/CRM/Biometric/Inventory/MP Calc/Missing Price
     if role == "SHIFT_SUPERVISOR":
+        sh_pred = lambda d: not d.get("Shift") or d.get("Shift") == "ALL" or shift_matches(assigned_shift, d.get("Shift", ""))
         return {
             **full_payload,
-            "deviations": [
-                d for d in (full_payload.get("deviations") or [])
-                if not d.get("Shift") or d.get("Shift") == "ALL" or shift_matches(assigned_shift, d.get("Shift", ""))
-            ],
+            "deviations": [d for d in (full_payload.get("deviations") or []) if sh_pred(d)],
+            "report_day_deviations": [d for d in (full_payload.get("report_day_deviations") or []) if sh_pred(d)],
+            "mf_4m_deviations": [d for d in (full_payload.get("mf_4m_deviations") or []) if sh_pred(d)],
             "team_leader_actuals": [
                 a for a in (full_payload.get("team_leader_actuals") or [])
                 if shift_matches(assigned_shift, a.get("shift", ""))
@@ -2801,20 +2986,24 @@ def build_scoped_data_for_user(
             ],
             "rmpm": empty_rmpm,
             "crm": empty_crm,
+            "biometric_summary": empty_bio,
             "missing_price_exceptions": [],
+            "inventory": empty_inv,
+            "mp_calc": empty_mp_calc,
         }
 
-    # 3. PRODUCTION PLANNER: Plant-wide scope, with Workflow Audit and Missing Price stripped/emptied.
+    # 3. PRODUCTION PLANNER: Plant-wide — no Biometric, MP Calc, Workflow Audit, Missing Price
     if role == "PRODUCTION_PLANNER":
         return {
             **full_payload,
+            "biometric_summary": empty_bio,
+            "mp_calc": empty_mp_calc,
             "workflow_audit_log": [],
             "missing_price_exceptions": [],
         }
 
-    # 4 & 5. PRODUCTION COORDINATOR & MF MANAGER: Filtered strictly to their assigned Mini Factory
-    # across products, events, reconciliation, deviations, today_escalations, planner rows,
-    # shift actuals, workflow logs, daily exec parts, and manpower. Missing Price stripped/emptied.
+    # 4 & 5. PRODUCTION COORDINATOR & MF MANAGER: Assigned Mini Factory
+    # (MF Manager also receives mp_calc; Production Coordinator does not)
     if role in ("PRODUCTION_COORDINATOR", "MF_MANAGER"):
         scoped_products = [
             p for p in (full_payload.get("products") or [])
@@ -2842,6 +3031,7 @@ def build_scoped_data_for_user(
                 if (c.get("mf") and mf_matches(assigned_mf, c.get("mf", ""))) or c.get("part") in scoped_part_set
             ],
         }
+        scoped_bio = _get_bio_summary(assigned_mf)
         return {
             "meta": {**meta, "minifactories": [assigned_mf]},
             "products": scoped_products,
@@ -2855,6 +3045,14 @@ def build_scoped_data_for_user(
             ],
             "deviations": [
                 d for d in (full_payload.get("deviations") or [])
+                if mf_matches(assigned_mf, d.get("Mini Factory", ""))
+            ],
+            "report_day_deviations": [
+                d for d in (full_payload.get("report_day_deviations") or [])
+                if mf_matches(assigned_mf, d.get("Mini Factory", ""))
+            ],
+            "mf_4m_deviations": [
+                d for d in (full_payload.get("mf_4m_deviations") or [])
                 if mf_matches(assigned_mf, d.get("Mini Factory", ""))
             ],
             "today_escalations": [
@@ -2879,10 +3077,67 @@ def build_scoped_data_for_user(
             "crm": full_payload.get("crm") or empty_crm,
             "daily_exec": scoped_de,
             "manpower": scoped_mp,
+            "biometric_summary": scoped_bio,
             "missing_price_exceptions": [],
+            "inventory": full_payload.get("inventory") or empty_inv,
+            "mp_calc": (full_payload.get("mp_calc") or empty_mp_calc) if role == "MF_MANAGER" else empty_mp_calc,
+        }
+
+    # 6. HR TEAM MEMBER: Plant-wide Biometric Manpower & Biometric Upload Hub ONLY
+    if role == "HR_TEAM":
+        return {
+            "meta": meta,
+            "products": [],
+            "daily_events": [],
+            "daily_reconciliation": [],
+            "deviations": [],
+            "report_day_deviations": [],
+            "mf_4m_deviations": [],
+            "today_escalations": [],
+            "callouts": [],
+            "manpower_actions": copy.deepcopy(full_payload.get("manpower_actions") or {}),
+            "planner_rows": [],
+            "team_leader_actuals": [],
+            "workflow_audit_log": [],
+            "rmpm": empty_rmpm,
+            "crm": empty_crm,
+            "daily_exec": empty_daily_exec,
+            "manpower": full_payload.get("manpower") or empty_manpower,
+            "biometric_summary": _get_bio_summary(None),
+            "missing_price_exceptions": [],
+            "inventory": empty_inv,
+            "mp_calc": empty_mp_calc,
+        }
+
+    # 7. PURCHASE & PROCUREMENT TEAM: RMPM Monitoring, Inventory Control Tower & Supply Chain Uploads ONLY
+    if role == "PROCUREMENT_TEAM":
+        return {
+            "meta": meta,
+            "products": [],
+            "daily_events": [],
+            "daily_reconciliation": [],
+            "deviations": [],
+            "report_day_deviations": [],
+            "mf_4m_deviations": [],
+            "today_escalations": [],
+            "callouts": [],
+            "manpower_actions": {},
+            "planner_rows": [],
+            "team_leader_actuals": [],
+            "workflow_audit_log": [],
+            "rmpm": full_payload.get("rmpm") or empty_rmpm,
+            "crm": empty_crm,
+            "daily_exec": empty_daily_exec,
+            "manpower": empty_manpower,
+            "biometric_summary": empty_bio,
+            "missing_price_exceptions": [],
+            "inventory": full_payload.get("inventory") or empty_inv,
+            "mp_calc": empty_mp_calc,
         }
 
     return {
         **full_payload,
+        "biometric_summary": empty_bio,
+        "mp_calc": empty_mp_calc,
         "missing_price_exceptions": [],
     }
