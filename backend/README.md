@@ -143,6 +143,9 @@ Users can hold multiple groups or individual `upload_*` permissions directly in 
 
 ## 5. Merging `executive_mis` into an Existing Django Monolith
 
+> **Full Agent / Engineer Handoff Runbook**: See [`../MONOLITH_MERGE_GUIDE.md`](../MONOLITH_MERGE_GUIDE.md) for the complete merge specification (exhaustive `settings.*` matrix, `/api/` catch-all routing strategies, monolith SSO + CSRF patches, custom `AUTH_USER_MODEL` notes, and post-merge verification checklist).
+
+Quick summary:
 1. Copy the `backend/executive_mis/` folder into your monolith project.
 2. Add `"executive_mis"` to `INSTALLED_APPS`.
 3. Copy the clearly marked `MIS_*` settings block from `backend/config/settings.py` into your monolith's `settings.py` and `.env`.
